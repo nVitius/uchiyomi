@@ -4,6 +4,10 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
 import { PALETTE_EVENT } from '@/lib/palette';
 import { runSmartOffline } from '@/lib/offlineSync';
+import { startOfflineWorker } from '@/lib/offlineJobs';
+import { offlineOutcome } from '@/lib/notices';
+import { offlineFailureText, offlineSavedCount } from './OfflineJobProgress';
+import { useToast } from './Toast';
 import { HostNavigation } from './HostNavigation';
 import { useHostNavigationActive } from '@/lib/hostNavigation/chrome';
 import { BottomNav } from './BottomNav';
@@ -86,6 +90,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
 function AppShellContent({ children }: { children: React.ReactNode }) {
   const hostNavigation = useHostNavigationActive();
+  const toast = useToast();
   const { status, user } = useAuth();
   const path = usePathname();
   const router = useRouter();
@@ -139,6 +144,20 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
     window.addEventListener(PALETTE_EVENT, on);
     return () => window.removeEventListener(PALETTE_EVENT, on);
   }, [status]);
+
+  const offlineOwner = status === 'authed' || status === 'offline' ? user?.id : null;
+  useEffect(() => {
+    if (!offlineOwner || isDesktop()) return;
+    return startOfflineWorker(offlineOwner, ({ id, saved, total, error }) => {
+      const key = `offline-job-${id}`;
+      if (error) {
+        toast(`${offlineSavedCount(saved, total)} ${offlineFailureText(error)}`, 'error', { key });
+        return;
+      }
+      const result = offlineOutcome(saved, total, false);
+      if (result) toast(result.msg, result.type, { key });
+    });
+  }, [offlineOwner, toast]);
 
   // smart offline: keep favorites' latest unread chapters downloaded. Never on desktop, where "Save offline"
   // is hidden: it would copy chapters already on this disk into the window's storage (lib/desktop.ts).

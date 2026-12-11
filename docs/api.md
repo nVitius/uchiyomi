@@ -1910,7 +1910,22 @@ Admin → Import (From your tracker) to take the tracker's current number, or as
 ```
 GET    /api/downloads             POST   /api/downloads
 DELETE /api/downloads/:bookId     GET    /api/books/:id/download-manifest
+POST   /api/books/:id/offline-transfer    GET    /api/offline-transfer
 ```
+
+A signed-in native reader can request a background transfer for a visible chapter using its access token
+and matching refresh cookie. Supply its existing `deviceId` in the optional JSON body to record
+the chapter as downloading on that device. A repeat handoff preserves a completed copy.
+The response contains a relative `path` and an opaque `grant`. It can download
+that path from the same HTTPS server. The server challenges with HTTP Basic, realm `Uchiyomi Offline Transfer`.
+The client answers that protection space with username `offline` and the grant as password. The grant expires within
+24 hours and requires the issuing session to still be active. A local-only session must still be on the local network.
+
+The transfer starts with the ASCII bytes `UYO1`, then a four-byte unsigned big-endian length and that many
+bytes of UTF-8 manifest JSON. The manifest matches the offline download manifest and includes the account's
+`ownerId`. Each page in manifest order follows as a four-byte unsigned big-endian length and the original
+reader page bytes. Importers must receive exactly the declared pages and EOF before publishing a chapter.
+The limits are 2,000 pages, 4 MiB of manifest JSON, 64 MiB per page and 2 GiB for the entire transfer.
 
 ### Admin
 ```

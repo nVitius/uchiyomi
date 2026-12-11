@@ -388,6 +388,7 @@ final class ReaderModel: ObservableObject {
                 address = ""; status = nil
             }
             // Remove credentials before files; keep a failed removal listed so it can be retried.
+            try await BackgroundTransfers.shared.removeProfile(forgotten.id)
             try KeychainCookieVault(profileID: forgotten.id).remove()
             try await NativeWebView.removeStore(for: forgotten.id)
             let directory = store.directory(for: forgotten)
