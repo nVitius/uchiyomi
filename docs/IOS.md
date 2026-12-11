@@ -74,7 +74,8 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Download chapters using the existing offline controls. Wait for completion before disconnecting.
+3. Tap **Offline** on a series to save chapters. Tap it again to see progress. Once the Offline page shows **Downloading now**, iOS can continue the submitted transfers when you lock the phone or switch apps. On return, Uchiyomi prepares completed chapters for the reader, even without a connection. With an older server or wrapper, keep the app open while saving.
+   If a transfer stops, open **Offline** and choose **Retry remaining**. Swiping the app away can cancel outstanding iOS transfers.
 4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
 
 Safari/PWA downloads live in separate storage. An expired offline identity or sign-out requires online sign-in again. Removing the app or its website data can remove local downloads; the server remains the durable library copy.
@@ -117,6 +118,7 @@ Record the IPA checksum, build number and effective signing identity with these 
 - Disable connectivity, force-quit and cold-launch. Read both chapters, change position, restart the app and reboot the phone; verify pages and position remain.
 - Reconnect and verify progress reaches the same server account. Interrupt/retry a download and image-chapter upload; completed data must remain intact.
 - Switch between two accounts on one server, including private content and age restrictions. Delayed old-account requests must not display or modify the replacement account. Repeat with two servers whose chapter IDs overlap.
+- Queue two unopened chapters, wait for the transfer to start, then lock the phone. Disable networking before reopening the app and check every page of both chapters. Repeat by switching apps.
 - Test rotation, background/foreground, external links and public share URLs.
 - Install a higher-numbered candidate **in place**, without uninstalling. Keep downloaded pages, server profiles, session and a distinct unsynced offline position.
 - Exercise a frontend update, failed/interrupted preparation and recovery; downloaded chapters and owner-scoped outbox remain. An older protocol-1 UI must never become the fallback.

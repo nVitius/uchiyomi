@@ -3,6 +3,7 @@ import WebKit
 
 @main
 struct UchiyomiApp: App {
+    @UIApplicationDelegateAdaptor(OfflineTransferAppDelegate.self) private var appDelegate
     @StateObject private var model = ReaderModel()
     @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
@@ -10,13 +11,24 @@ struct UchiyomiApp: App {
             ReaderView(model: model)
                 .task {
                     // Hosted XCTest cases own their models/listeners, including installation fixtures.
-                    if NSClassFromString("XCTestCase") == nil { await model.restore() }
+                    if NSClassFromString("XCTestCase") == nil {
+                        BackgroundTransfers.shared.reconnect()
+                        await model.restore()
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await model.resume() } }
                     else { model.suspend() }
                 }
         }
+    }
+}
+
+private final class OfflineTransferAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == BackgroundTransfers.identifier else { completionHandler(); return }
+        BackgroundTransfers.shared.restore(completion: completionHandler)
     }
 }
 

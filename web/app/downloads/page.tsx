@@ -1,6 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { getCurrentUser } from '@/lib/api';
+import { dismissOfflineJob, retryOfflineJob, useOfflineJobs } from '@/lib/offlineJobs';
+import { OfflineJobProgress } from '@/components/OfflineJobProgress';
 import { listDownloads, deleteDownload, deleteSeriesDownloads, clearAllDownloads, storageEstimate, OfflineChapter } from '@/lib/downloads';
 import { OfflineCover } from '@/components/OfflineCover';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -17,6 +20,11 @@ import { canDownload, useAuth } from '@/lib/auth';
 import { downloadsHref } from '@/lib/libraryView';
 
 export default function DownloadsPage() {
+  const { user, status } = useAuth();
+  return <DeviceDownloads key={user?.id} user={user} status={status} />;
+}
+
+function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'user' | 'status'>) {
   const [items, setItems] = useState<OfflineChapter[]>([]);
   const [usage, setUsage] = useState({ usage: 0, quota: 0 });
   const [loaded, setLoaded] = useState(false);
@@ -26,7 +34,9 @@ export default function DownloadsPage() {
   const [asking, setAsking] = useState<{ kind: 'series'; seriesId: string; title: string; count: number } | { kind: 'all' } | null>(null);
   const toast = useToast();
   const router = useRouter();
-  const { user, status } = useAuth();
+  const ownerId = user?.id ?? null;
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
   // Desktop hides the Offline tab and "Save offline" (the chapters are on this disk already), so this page there
   // is an empty "No downloads yet" pointing at controls the app does not show. A deep link to it -- the reader's
   // end-of-downloads button, an old bookmark -- goes to what "downloads" means on a desktop: what the app
@@ -34,25 +44,48 @@ export default function DownloadsPage() {
   const desktop = isDesktop();
   useEffect(() => { if (desktop) router.replace('/library/?view=downloads'); }, [desktop, router]);
 
-  const refresh = async () => {
-    setItems(await listDownloads());
-    setUsage(await storageEstimate());
-    setLoaded(true);
-  };
+  const jobs = useOfflineJobs(desktop ? null : ownerId);
   useEffect(() => {
-    refresh();
+    if (desktop || !ownerId) return;
+    let active = true;
+    void Promise.all([listDownloads(ownerId), storageEstimate().catch(() => ({ usage: 0, quota: 0 }))])
+      .then(([chapters, estimate]) => {
+        if (!active || getCurrentUser() !== ownerId) return;
+        setItems(chapters);
+        setUsage(estimate);
+        setLoaded(true);
+      });
+    return () => { active = false; };
+  }, [desktop, ownerId, revision]);
+  useEffect(() => {
     setOnline(serverReachableHint());
     const on = () => setOnline(true);
     const off = () => setOnline(false);
     window.addEventListener('online', on);
     window.addEventListener('offline', off);
-    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+    window.addEventListener('uchiyomi-offline-chapters-changed', refresh);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+      window.removeEventListener('uchiyomi-offline-chapters-changed', refresh);
+    };
   }, []);
 
   if (desktop) return null;
 
+  const changeJob = async (id: string, action: 'retry' | 'dismiss') => {
+    if (!ownerId || getCurrentUser() !== ownerId) return;
+    try {
+      if (action === 'retry') await retryOfflineJob(ownerId, id);
+      else await dismissOfflineJob(ownerId, id);
+    } catch {
+      if (getCurrentUser() === ownerId)
+        toast(action === 'retry' ? tr('Could not retry this download') : tr('Could not dismiss this download'), 'error');
+    }
+  };
+
   const remove = async (bookId: string) => {
-    await deleteDownload(bookId,user?.id??null);
+    await deleteDownload(bookId, ownerId);
     refresh();
   };
 
@@ -61,25 +94,28 @@ export default function DownloadsPage() {
   const deleted = (n: number) => (n === 1 ? tr('Deleted 1 chapter') : tr('Deleted {n} chapters', { n }));
 
   const removeSeries = async (seriesId: string) => {
-    const n = await deleteSeriesDownloads(seriesId,user?.id??null);
+    const n = await deleteSeriesDownloads(seriesId, ownerId);
+    if (getCurrentUser() !== ownerId) return;
     toast(deleted(n), 'success');
     refresh();
   };
 
   const removeAll = async () => {
-    const n = await clearAllDownloads(user?.id??null);
+    const n = await clearAllDownloads(ownerId);
+    if (getCurrentUser() !== ownerId) return;
     toast(deleted(n), 'success');
     refresh();
   };
 
   const sync = async () => {
-    if (syncing) return;
+    if (syncing || !ownerId || getCurrentUser() !== ownerId) return;
     setSyncing(true);
     // One card, in one language: the result takes the busy card's place (the same key).
     toast(tr('Syncing favorites…'), 'info', { busy: true, key: 'sync' });
     const n = await runSmartOffline(5);
+    if (getCurrentUser() !== ownerId) return;
     toast(!n ? tr('Already up to date') : n === 1 ? tr('Downloaded 1 chapter') : tr('Downloaded {n} chapters', { n }), 'success', { key: 'sync' });
-    await refresh();
+    refresh();
     setSyncing(false);
   };
 
@@ -128,7 +164,15 @@ export default function DownloadsPage() {
         </p>
       )}
 
-      {loaded && items.length === 0 ? (
+      {jobs.length > 0 && (
+        <section id="offline-jobs" aria-labelledby="offline-jobs-heading" className="space-y-2 px-5 pt-4 lg:px-0">
+          <h2 id="offline-jobs-heading" className="font-display text-lg font-semibold">{tr('Offline downloads')}</h2>
+          {jobs.map(job => <OfflineJobProgress key={job.id} job={job}
+            onRetry={() => void changeJob(job.id, 'retry')} onDismiss={() => void changeJob(job.id, 'dismiss')} />)}
+        </section>
+      )}
+
+      {loaded && items.length === 0 && jobs.length === 0 ? (
         <EmptyState art={ART.emptyDownloads} title={tr('No downloads yet')}
           sub={online
             ? tr('Tap the download icon on any chapter — or turn on Keep favorites offline under Profile → Settings → Downloads — to read offline. Perfect for flights and commutes.')

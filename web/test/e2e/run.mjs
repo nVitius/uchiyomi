@@ -429,21 +429,79 @@ try {
   console.log('\n  offline reading');
   if (!seriesHref) console.log('    [ .. ] no series, skipping');
   else {
-    await page.goto(BASE + seriesHref, { waitUntil: 'networkidle2', timeout: 60000 });
-    await sleep(2500);
-    const started = await page.evaluate(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => /save all offline/i.test(x.innerText || ''));
-      if (!b) return false;
-      b.click();
-      return true;
-    });
-    if (!started) bad('the series page has no "Save all offline" button');
-    else {
-      await sleep(20000);   // three tiny seeded chapters; the button reads "Saving…" while it works
-      await page.goto(`${BASE}/downloads`, { waitUntil: 'networkidle2', timeout: 60000 });
-      await sleep(2500);
-      const saved = await page.evaluate(() =>
-        [...document.querySelectorAll('a[href*="/reader"]')].map((a) => a.getAttribute('href')));
+    await page.goto(BASE + '/library/', { waitUntil: 'networkidle2', timeout: 60000 });
+    // Hold the real chapter manifests so even a fast runner sees the queue before and after the first commit.
+    const previousViewport = page.viewport();
+    await setViewportSettled(page, { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+    let firstManifest, releaseFirst, releaseRest;
+    const firstChapter = new Promise(resolve => { releaseFirst = resolve; });
+    const remainingChapters = new Promise(resolve => { releaseRest = resolve; });
+    const holdManifest = async (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/download-manifest')) {
+        firstManifest ??= path;
+        await (path === firstManifest ? firstChapter : remainingChapters);
+      }
+      await request.continue().catch(() => {});
+    };
+    let saved;
+    await page.setBypassServiceWorker(true);
+    await page.setRequestInterception(true);
+    page.on('request', holdManifest);
+    // An element can be inside the viewport but under the floating bottom nav. Use an actual unobstructed tap.
+    const tapVisible = async (target) => {
+      await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await page.waitForFunction(el => {
+        const box = el.getBoundingClientRect();
+        return !el.disabled && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }, { timeout: 10000 }, target);
+      await target.tap();
+    };
+    let phase = 'opening the library series';
+    try {
+      const libraryLink = await page.waitForFunction(href =>
+        [...document.querySelectorAll('a')].find(link => link.getAttribute('href') === href), {}, seriesHref);
+      await tapVisible(libraryLink.asElement());
+      await page.waitForSelector('[data-chapter-rows] [id^="ch-"]');
+      phase = 'queuing the series';
+      const saveButton = await page.waitForSelector('::-p-aria(Save all offline)');
+      await tapVisible(saveButton);
+      phase = 'opening the queued download';
+      const progressButton = await page.waitForFunction(() =>
+        [...document.querySelectorAll('button')].find(b => /view offline downloads/i.test(b.textContent || '')));
+      await tapVisible(progressButton.asElement());
+      await page.waitForSelector('#offline-jobs [data-offline-job]');
+      const beforeSave = await page.evaluate(() => ({
+        chapterCount: document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length,
+        showsEmptyState: document.body.innerText.includes('No downloads yet'),
+      }));
+      if (beforeSave.chapterCount || beforeSave.showsEmptyState) bad('an active save with no committed chapters shows the wrong Offline state');
+      else ok('the series progress key opens the queued save before the first chapter commits');
+      phase = 'saving the first chapter';
+      releaseFirst();
+      await page.waitForFunction(() => document.querySelector('[data-offline-job]')
+        && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length === 1,
+      { timeout: 60000 });
+      await shot('phone-offline-download-progress');
+      phase = 'saving the remaining chapters';
+      releaseRest();
+      await page.waitForFunction(() =>
+        !document.querySelector('[data-offline-job]') && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length >= 2,
+      { timeout: 60000 });
+      saved = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]')].map(a => a.getAttribute('href')));
+      ok('saved chapters appeared on the open Offline page as the queue finished');
+    } catch (error) {
+      bad(`Offline walk failed while ${phase}: ${error.message}`);
+    } finally {
+      releaseFirst();
+      releaseRest();
+      page.off('request', holdManifest);
+      await page.setRequestInterception(false);
+      await page.setBypassServiceWorker(false);
+      await setViewportSettled(page, previousViewport);
+    }
+    if (saved) {
       if (saved.length < 2) bad(`only ${saved.length} chapter(s) downloaded — cannot test the offline chapter list`);
       else {
         ok(`downloaded ${saved.length} chapters`);

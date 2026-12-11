@@ -30,6 +30,14 @@ enum NativeWebView {
         let controls = (appActions == nil ? "" : NativeAppActionsBridge.script) + (navigation == nil ? "" : NativeNavigationBridge.script)
         let optionalControls = (appActions == nil ? "" : ", appActions") + (navigation == nil ? "" : ", navigation")
         let script = "(() => { \(controls) Object.defineProperty(window, 'uchiyomiNative', {value:Object.freeze(Object.assign(\(json), {ready:()=>window.webkit.messageHandlers.readerReady.postMessage(null)\(optionalControls)})), writable:false, configurable:false}); })();"
+        if profile.origin.scheme == "https" {
+            let transfers = """
+                if (location.origin === '\(profile.localOrigin.absoluteString)') {
+                  Object.defineProperty(window, '__UCHIYOMI_BACKGROUND_DOWNLOADS__', {value: true});
+                }
+                """
+            configuration.userContentController.addUserScript(WKUserScript(source: transfers, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         configuration.userContentController.add(NativeReadyHandler(origin: profile.localOrigin, ready: onReady), name: "readerReady")
         if let appActions { configuration.userContentController.add(appActions, name: "appActions") }
         if let navigation { configuration.userContentController.add(navigation, name: "navigation") }
