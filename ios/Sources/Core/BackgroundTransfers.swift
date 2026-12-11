@@ -1,0 +1,257 @@
+import Foundation
+
+/// A single, stable session for the entire installation. The system owns the transfer while the
+/// reader is suspended. Only the server-issued chapter grant goes to its fixed HTTPS endpoint.
+final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    typealias Job = OfflineTransferStore.Job
+    private typealias Progress = OfflineTransferStore.Progress
+    static let route = "/__uchiyomi/offline-transfer/"
+    static let identifier = (Bundle.main.bundleIdentifier ?? "org.uchiyomi.reader") + ".offline-transfers.v1"
+    static let shared = BackgroundTransfers(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Uchiyomi/OfflineTransfers", isDirectory: true))
+
+    static let realm = "Uchiyomi Offline Transfer"
+    private let grants: any OfflineTransferGrants
+    private let store: OfflineTransferStore
+    private let queue = DispatchQueue(label: "org.uchiyomi.offline-transfers")
+    private let delegates = OperationQueue()
+    private let configuration: URLSessionConfiguration
+    private var removed = Set<UUID>()
+    private var reconciled = false
+    private var backgroundCompletion: (() -> Void)?
+    private lazy var session = URLSession(configuration: configuration, delegate: self, delegateQueue: delegates)
+
+    init(root: URL, configuration: URLSessionConfiguration = .background(withIdentifier: BackgroundTransfers.identifier),
+         grants: any OfflineTransferGrants = KeychainTransferGrants()) {
+        self.grants = grants
+        store = OfflineTransferStore(root: root)
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.isDiscretionary = false
+        #if os(iOS)
+        configuration.sessionSendsLaunchEvents = true
+        #endif
+        self.configuration = configuration
+        super.init()
+        delegates.maxConcurrentOperationCount = 1
+        delegates.underlyingQueue = queue
+    }
+
+    /// The app delegate installs the completion handler before reconnecting to the background daemon.
+    func restore(completion: @escaping () -> Void) {
+        queue.async {
+            self.backgroundCompletion = completion
+            _ = self.session
+        }
+    }
+
+    func reconnect() {
+        queue.async {
+            guard !self.reconciled, let jobs = try? self.store.jobs() else { return }
+            self.reconciled = true
+            guard !jobs.isEmpty else { return }
+            self.session.getAllTasks { tasks in
+                let keys = Set(tasks.compactMap(\.taskDescription))
+                self.queue.async {
+                    for task in tasks where task.state == .suspended {
+                        try? self.restoreSuspendedTask(task)
+                    }
+                    for prior in jobs {
+                        guard let job = try? self.store.job(forTask: prior.taskKey) else { continue }
+                        if !job.active { try? self.grants.remove(job) }
+                        else if !keys.contains(job.taskKey) { _ = try? self.recover(job) }
+                    }
+                }
+            }
+        }
+    }
+
+    // Enqueue persists the job before creating its suspended task. A process exit before resume()
+    // can leave that task in the daemon, or leave it without a job description to reconnect to.
+    func restoreSuspendedTask(_ task: URLSessionTask) throws {
+        guard let job = try store.job(forTask: task.taskDescription), job.active else {
+            task.cancel()
+            return
+        }
+        task.resume()
+    }
+
+    private func recover(_ job: Job) throws -> Job {
+        let recovered = try store.recover(job)
+        try grants.remove(job)
+        return recovered
+    }
+
+    func respond(_ request: HTTPRequest, profile: ServerProfile) async -> HTTPResponse {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let finish: (HTTPResponse) -> Void = { continuation.resume(returning: $0) }
+                do { try self.handle(request, profile: profile, finish: finish) }
+                catch { finish(.message(503, "transfer_storage_unavailable")) }
+            }
+        }
+    }
+
+    private struct Enqueue: Decodable { let ownerId: String; let bookId: String; let grant: String }
+    private func identifier(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (33...126).contains($0) }
+    }
+    static func transferRequest(profile: ServerProfile) -> URLRequest? {
+        guard profile.origin.scheme == "https",
+              (try? ServerProfile.parse(profile.origin.absoluteString)) == profile.origin else { return nil }
+        var result = URLRequest(url: profile.origin.appendingPathComponent("api/offline-transfer"))
+        result.cachePolicy = .reloadIgnoringLocalCacheData
+        result.httpShouldHandleCookies = false
+        result.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        result.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return result
+    }
+
+    private func handle(_ request: HTTPRequest, profile: ServerProfile, finish: @escaping (HTTPResponse) -> Void) throws {
+        guard !removed.contains(profile.id), request.target.hasPrefix(Self.route),
+              let owner = request.headers["x-uchiyomi-owner"], identifier(owner) else {
+            finish(.message(403, "transfer_access_denied")); return
+        }
+        let target = request.target.dropFirst(Self.route.count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let raw = target.first, let id = UUID(uuidString: String(raw)) else { finish(.message(404, "unknown_transfer")); return }
+        let job = try store.read(profile.id, id)
+        if let job, job.origin != profile.origin || job.ownerId != owner { finish(.message(404, "unknown_transfer")); return }
+
+        if target.count == 2 {
+            let resource = target[1], prefix = "data?offset="
+            guard request.method == "GET", resource.hasPrefix(prefix), let job else { finish(.message(404, "unknown_transfer")); return }
+            let digits = resource.dropFirst(prefix.count)
+            guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }), let offset = Int64(digits) else {
+                finish(.message(400, "invalid_offset")); return
+            }
+            do { finish(try store.data(job, offset: offset)) }
+            catch { try store.fail(job); finish(.message(409, "transfer_unavailable")) }
+            return
+        }
+        switch request.method {
+        case "POST":
+            guard request.bodyFile == nil, request.body.count <= 16_384,
+                  let body = try? JSONDecoder().decode(Enqueue.self, from: request.body), body.ownerId == owner,
+                  identifier(body.bookId), (40...8192).contains(body.grant.utf8.count),
+                  body.grant.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
+                  let remote = Self.transferRequest(profile: profile) else {
+                finish(.message(400, "invalid_transfer")); return
+            }
+            if let job {
+                guard job.bookId == body.bookId else { finish(.message(409, "transfer_conflict")); return }
+                try status(job, finish: finish); return
+            }
+            let new = Job(profile: profile.id, id: id, attempt: UUID(), origin: profile.origin, ownerId: owner, bookId: body.bookId)
+            // Persist first: a process death in the gap is a recoverable failed job, never an unowned download.
+            try store.save(new)
+            do { try grants.put(body.grant, for: new) }
+            catch { try store.fail(new); throw error }
+            let task = session.downloadTask(with: remote)
+            task.taskDescription = new.taskKey
+            task.resume()
+            finish(try Progress(state: .queued, received: 0, total: nil).response())
+        case "GET":
+            guard let job else { finish(.message(404, "unknown_transfer")); return }
+            try status(job, finish: finish)
+        case "DELETE":
+            if let job {
+                try grants.remove(job)
+                try store.remove(job)
+                session.getAllTasks { tasks in tasks.filter { $0.taskDescription == job.taskKey }.forEach { $0.cancel() } }
+            }
+            finish(HTTPResponse(status: 204))
+        default: finish(.message(405, "method_not_allowed"))
+        }
+    }
+
+    private func status(_ job: Job, finish: @escaping (HTTPResponse) -> Void) throws {
+        guard job.active else {
+            try grants.remove(job)
+            finish(try Progress(state: job.state, received: job.bytes, total: job.state == .ready ? job.bytes : nil).response()); return
+        }
+        session.getAllTasks { tasks in
+            self.queue.async {
+                do {
+                    // A delete, completion or a replacement may have run while the daemon was queried.
+                    guard let current = try self.store.job(forTask: job.taskKey) else { finish(.message(404, "unknown_transfer")); return }
+                    if !current.active { try self.status(current, finish: finish); return }
+                    guard let task = tasks.first(where: { $0.taskDescription == job.taskKey }) else {
+                        // iOS cancels background tasks when the user explicitly force-quits. Keep the
+                        // failed job visible until the owner clears it and requests a fresh grant.
+                        try self.status(self.recover(current), finish: finish); return
+                    }
+                    let n = task.countOfBytesExpectedToReceive
+                    finish(try Progress(state: task.state == .suspended ? .queued : .transferring,
+                                        received: max(0, task.countOfBytesReceived), total: n > 0 ? n : nil).response())
+                } catch { finish(.message(503, "transfer_storage_unavailable")) }
+            }
+        }
+    }
+
+    func removeProfile(_ id: UUID) async throws {
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    try self.grants.removeProfile(id)
+                    try self.store.removeProfile(id)
+                    self.removed.insert(id)
+                    self.session.getAllTasks { tasks in
+                        tasks.filter { $0.taskDescription?.hasPrefix(id.uuidString + "/") == true }.forEach { $0.cancel() }
+                        reply.resume()
+                    }
+                } catch { reply.resume(throwing: error) }
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // URLSession deletes its temporary file on return. Move it before releasing this delegate callback.
+        guard let job = try? store.job(forTask: downloadTask.taskDescription), job.active else { return }
+        defer { try? grants.remove(job) }
+        do { try store.finish(job, response: downloadTask.response, temporary: location) }
+        catch { try? store.fail(job) }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        if totalBytesWritten > OfflineTransferStore.maxBytes || totalBytesExpectedToWrite > OfflineTransferStore.maxBytes {
+            downloadTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let job = try? store.job(forTask: task.taskDescription), job.active || error != nil else { return }
+        try? store.fail(job)
+        try? grants.remove(job)
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let completion = backgroundCompletion
+        backgroundCompletion = nil
+        DispatchQueue.main.async { completion?() }
+    }
+
+    // Background URLSession follows redirects without asking its delegate. Never preemptively
+    // attach a bearer header. Only disclose this task's grant to the selected HTTPS protection space.
+    static func matches(_ space: URLProtectionSpace, endpoint: URL) -> Bool {
+        !space.isProxy() && space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic
+            && space.protocol?.lowercased() == "https" && space.realm == realm
+            && space.host.lowercased() == endpoint.host?.lowercased() && space.port == (endpoint.port ?? 443)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            completionHandler(.performDefaultHandling, nil); return
+        }
+        guard let job = try? store.job(forTask: task.taskDescription), job.active,
+              challenge.previousFailureCount == 0, Self.matches(challenge.protectionSpace, endpoint: job.endpoint),
+              task.originalRequest?.url == job.endpoint, task.currentRequest?.url == job.endpoint,
+              (challenge.failureResponse == nil || challenge.failureResponse?.url == job.endpoint),
+              let grant = grants.grant(for: job) else { completionHandler(.cancelAuthenticationChallenge, nil); return }
+        completionHandler(.useCredential, URLCredential(user: "offline", password: grant, persistence: .none))
+    }
+}

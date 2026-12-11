@@ -1,0 +1,103 @@
+import { api, getCurrentUser } from './api';
+import type { DownloadManifest } from './types';
+import { deviceId } from './device';
+
+export const supportsBackgroundDownloads = () => typeof window !== 'undefined' &&
+  (window as Window & { __UCHIYOMI_BACKGROUND_DOWNLOADS__?: boolean }).__UCHIYOMI_BACKGROUND_DOWNLOADS__ === true;
+
+export type TransferStatus = { state: 'queued' | 'transferring' | 'ready' | 'failed'; received: number; total: number | null };
+
+/** The gateway authenticates these local requests with its own cookie. */
+async function localTransfer(owner: string, id: string, suffix = '', init?: RequestInit) {
+  if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
+  const response = await fetch('/__uchiyomi/offline-transfer/' + encodeURIComponent(id) + suffix, {
+    ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    headers: { 'X-Uchiyomi-Owner': owner, ...(init?.body ? { 'Content-Type': 'application/json' } : {}) },
+  });
+  if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
+  return response;
+}
+
+export async function inspectTransfer(owner: string, id: string): Promise<TransferStatus | null> {
+  const response = await localTransfer(owner, id);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('Cannot read the background transfer');
+  return response.json();
+}
+
+export async function submitTransfer(owner: string, bookId: string, id: string) {
+  const ticket = await api<{ path: string; grant: string }>('/api/books/' + encodeURIComponent(bookId) + '/offline-transfer', {
+    json: { deviceId: deviceId() }, expectedOwnerId: owner,
+  });
+  if (ticket.path !== '/api/offline-transfer' || typeof ticket.grant !== 'string' || !ticket.grant) throw new Error('Invalid offline transfer ticket');
+  const response = await localTransfer(owner, id, '', { method: 'POST', body: JSON.stringify({ ownerId: owner, bookId, grant: ticket.grant }) });
+  if (!response.ok) throw new Error('Cannot start the background transfer');
+}
+
+export async function releaseTransfer(owner: string, id: string) {
+  const response = await localTransfer(owner, id, '', { method: 'DELETE' });
+  if (!response.ok && response.status !== 404) throw new Error('Cannot clear the background transfer');
+}
+
+// A Blob URL needs the image type that an HTTP response normally supplies.
+async function imageBlob(bytes: Blob): Promise<Blob> {
+  const magic = String.fromCharCode(...new Uint8Array(await bytes.slice(0, 12).arrayBuffer()));
+  let type = 'application/octet-stream';
+  if (magic.startsWith('\xff\xd8\xff')) type = 'image/jpeg';
+  else if (magic.startsWith('\x89PNG\r\n\x1a\n')) type = 'image/png';
+  else if (magic.startsWith('GIF87a') || magic.startsWith('GIF89a')) type = 'image/gif';
+  else if (magic.startsWith('RIFF') && magic.slice(8) === 'WEBP') type = 'image/webp';
+  else if (/^ftypavi[fs]$/.test(magic.slice(4))) type = 'image/avif';
+  return bytes.slice(0, bytes.size, type);
+}
+
+/** Read the staged file a chunk at a time; keep at most a page plus lookahead in memory. */
+export async function openChapterBundle(owner: string, bookId: string, seriesId: string,
+  chunkAt: (offset: number) => Promise<ArrayBuffer>) {
+  let offset = 0, pos = 0, chunk = new Uint8Array(0);
+  const next = async () => {
+    chunk = new Uint8Array(await chunkAt(offset));
+    pos = 0;
+    offset += chunk.byteLength;
+    if (chunk.byteLength > 1024 * 1024 || offset > 2 ** 31) throw new Error('Oversized offline bundle');
+    return chunk.length > 0;
+  };
+  const take = async (count: number) => {
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    while (count > 0) {
+      if (pos === chunk.length && !await next()) throw new Error('Incomplete offline bundle');
+      const part = chunk.subarray(pos, pos + count);
+      parts.push(part);
+      pos += part.length;
+      count -= part.length;
+    }
+    return new Blob(parts);
+  };
+  const length = async (limit: number) => {
+    const size = new DataView(await (await take(4)).arrayBuffer()).getUint32(0);
+    if (size === 0 || size > limit) throw new Error('Invalid offline bundle length');
+    return size;
+  };
+  if (await (await take(4)).text() !== 'UYO1') throw new Error('Unrecognized offline bundle');
+  const manifest: DownloadManifest & { ownerId: string } = JSON.parse(await (await take(await length(4 * 1024 ** 2))).text());
+  if (!manifest || manifest.ownerId !== owner || manifest.bookId !== bookId || manifest.seriesId !== seriesId ||
+    !Array.isArray(manifest.pages) || !manifest.pages.length || manifest.pages.length > 2000 || manifest.pageCount !== manifest.pages.length ||
+    !manifest.pages.every(p => p && Number.isSafeInteger(p.number) && p.number >= 0) ||
+    new Set(manifest.pages.map(p => p.number)).size !== manifest.pages.length) throw new Error('Mismatched offline manifest');
+  let page = 0;
+  return { manifest, readPage: async () => {
+    if (page >= manifest.pageCount) throw new Error('Unexpected offline page');
+    const bytes = await take(await length(64 * 1024 ** 2));
+    page++;
+    if (page === manifest.pageCount && (pos < chunk.length || await next())) throw new Error('Trailing offline data');
+    return imageBlob(bytes);
+  } };
+}
+
+export function stagedChapter(owner: string, bookId: string, seriesId: string, id: string) {
+  return openChapterBundle(owner, bookId, seriesId, async offset => {
+    const response = await localTransfer(owner, id, '/data?offset=' + offset);
+    if (!response.ok) throw new Error('Cannot read the staged chapter');
+    return response.arrayBuffer();
+  });
+}
