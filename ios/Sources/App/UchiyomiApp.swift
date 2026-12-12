@@ -75,21 +75,23 @@ struct ReaderView: View {
     @ObservedObject var model: ReaderModel
     var body: some View {
         NavigationStack {
-            Group {
-                if model.progress != nil {
-                    ReaderLoadingView(model: model)
-                } else if let webView = model.webView {
-                    if #available(iOS 27.1, *) {
-                        ReaderAdaptiveViewport(view: webView, model: model).id(ObjectIdentifier(webView))
+            ReaderNavigationContainer(model: model) { layout in
+                Group {
+                    if model.progress != nil {
+                        ReaderLoadingView(model: model)
+                    } else if let webView = model.webView {
+                        ReaderWebView(view: webView, model: model)
+                            .onChange(of: layout, initial: true) { _, placement in
+                                guard model.webView === webView else { return }
+                                model.navigationBridge?.setLayout(placement)
+                            }
+                            .id(ObjectIdentifier(webView))
                     } else {
-                        ReaderWebView(view: webView, model: model).id(ObjectIdentifier(webView))
+                        ServerConnectionView(model: model)
                     }
-                } else {
-                    ServerConnectionView(model: model)
                 }
             }
             .navigationTitle("")
-            .modifier(ReaderNavigationToolbar(model: model))
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if model.webView != nil && (model.awaitingConfirmation || model.status != nil || model.error != nil) {
@@ -136,17 +138,6 @@ struct ReaderView: View {
             .navigationDestination(isPresented: $model.showingServers) { ServerManagementView(model: model) }
         }
         .tint(ReaderTheme.accent).preferredColorScheme(.dark)
-    }
-}
-
-/// The layout hint also supports cached frontends that predate native navigation.
-@available(iOS 27.1, *)
-private struct ReaderAdaptiveViewport: View {
-    let view: WKWebView
-    @ObservedObject var model: ReaderModel
-    @Environment(\.toolbarVerticalEdge) private var edge
-    var body: some View {
-        ReaderWebView(view: view, model: model, navigationLayout: edge == nil ? .bottom : .side)
     }
 }
 
@@ -311,23 +302,17 @@ private struct ServerConnectionView: View {
 private struct ReaderWebView: UIViewRepresentable {
     let view: WKWebView
     let model: ReaderModel
-    var navigationLayout: NativeNavigationLayout?
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
     func makeUIView(context: Context) -> WKWebView {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
-        if model.webView === view {
-            model.navigationBridge?.setAvailable(navigationLayout == .side)
-            model.appActions?.setNavigationLayout(navigationLayout)
-            if !view.isLoading { model.appActions?.documentDidFinish(); model.navigationBridge?.documentDidFinish() }
+        if model.webView === view && !view.isLoading {
+            model.appActions?.documentDidFinish()
+            model.navigationBridge?.documentDidFinish()
         }
         return view
     }
-    func updateUIView(_ view: WKWebView, context: Context) {
-        guard model.webView === view else { return }
-        model.navigationBridge?.setAvailable(navigationLayout == .side)
-        model.appActions?.setNavigationLayout(navigationLayout)
-    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let model: ReaderModel
         init(model: ReaderModel) { self.model = model }

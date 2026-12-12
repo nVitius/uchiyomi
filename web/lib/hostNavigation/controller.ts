@@ -8,7 +8,8 @@ export type WebNavigationMessage = {
 
 /** Only the adapter knows how its host exchanges messages. Inbound data is untrusted. */
 export interface NavigationTransport {
-  available(): boolean;
+  /** A change of revision requires a new session, even if both placements support host navigation. */
+  availabilityRevision(): string | null;
   observeAvailability(changed: () => void): () => void;
   send(message: WebNavigationMessage): void;
   subscribe(receive: (message: unknown) => void): () => void;
