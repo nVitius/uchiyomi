@@ -43,12 +43,18 @@ struct DownloadActivityProgress: Codable {
         chapters[job.attempt] = chapter
     }
 
-    mutating func progress(_ attempt: UUID, received: Int64, expected: Int64) {
-        guard var chapter = chapters[attempt], chapter.state == .queued || chapter.state == .transferring else { return }
+    @discardableResult
+    mutating func progress(_ attempt: UUID, received: Int64, expected: Int64) -> Bool {
+        guard var chapter = chapters[attempt], chapter.state == .queued || chapter.state == .transferring else { return false }
+        let bytes = max(chapter.received, received)
+        // The daemon may return unknown counts while reconnecting to an existing task.
+        let length = (expected > 0 ? expected : chapter.expected).map { max(bytes, $0) }
+        guard chapter.received != bytes || chapter.expected != length else { return false }
         chapter.state = .transferring
-        chapter.received = max(chapter.received, received)
-        chapter.expected = expected > 0 ? max(chapter.received, expected) : nil
+        chapter.received = bytes
+        chapter.expected = length
         chapters[attempt] = chapter
+        return true
     }
 
     mutating func remove(_ attempt: UUID) { chapters.removeValue(forKey: attempt) }
@@ -91,6 +97,10 @@ final class DownloadActivityReporter {
         changed(immediate: true, canStart: (saved == nil || newWave) && !batch.chapters.isEmpty)
     }
 
+    var hasPendingTransfers: Bool {
+        batch.chapters.values.contains { $0.state == .queued || $0.state == .transferring }
+    }
+
     func enqueue(_ job: OfflineTransferStore.Job) {
         let start = batch.chapters.isEmpty || batch.snapshot.finished
         if start { batch = DownloadActivityProgress() }
@@ -100,8 +110,7 @@ final class DownloadActivityReporter {
 
     func progress(taskKey: String?, received: Int64, expected: Int64) {
         guard let last = taskKey?.split(separator: "/").last, let attempt = UUID(uuidString: String(last)),
-              batch.chapters[attempt] != nil else { return }
-        batch.progress(attempt, received: received, expected: expected)
+              batch.progress(attempt, received: received, expected: expected) else { return }
         changed(checkpoint: false)
     }
 
@@ -128,11 +137,13 @@ final class DownloadActivityReporter {
         dirty = true
         // Structural changes can be followed by the web reader deleting the staged file.
         // Persist their counts immediately; subsequent byte callbacks can be coalesced.
-        if checkpoint { save() }
         let delay = 5 - (ProcessInfo.processInfo.systemUptime - lastPublish)
         if immediate || delay <= 0 {
             flush(canStart: canStart)
-        } else if deferred == nil {
+            return
+        }
+        if checkpoint { save() }
+        if deferred == nil {
             let item = DispatchWorkItem { [weak self] in self?.flush() }
             deferred = item
             queue.asyncAfter(deadline: .now() + delay, execute: item)
@@ -152,6 +163,7 @@ final class DownloadActivityReporter {
         deferred = nil
         guard dirty else { return }
         dirty = false
+        save()
         let snapshot = batch.chapters.isEmpty ? nil : batch.snapshot
         lastPublish = ProcessInfo.processInfo.systemUptime
         let prior = delivery
