@@ -66,8 +66,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
                 self.queue.async {
                     for task in tasks {
                         if task.state == .suspended { try? self.restoreSuspendedTask(task) }
-                        self.activity?.progress(taskKey: task.taskDescription, received: task.countOfBytesReceived,
-                                                expected: task.countOfBytesExpectedToReceive)
+                        self.reportProgress(of: task)
                     }
                     for prior in jobs {
                         guard let job = try? self.store.job(forTask: prior.taskKey) else { continue }
@@ -77,6 +76,29 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
                 }
             }
         }
+    }
+
+    // A background URLSession can advance while this process is suspended. Refresh its
+    // counters on foreground entry without treating an undelivered completion as a lost task.
+    func refreshProgress() {
+        queue.async {
+            guard self.activity?.hasPendingTransfers == true else { return }
+            self.session.getAllTasks { tasks in
+                self.queue.async {
+                    for task in tasks { self.reportProgress(of: task) }
+                    self.activity?.flush()
+                }
+            }
+        }
+    }
+
+    func flushProgress() {
+        queue.async { self.activity?.flush() }
+    }
+
+    private func reportProgress(of task: URLSessionTask) {
+        activity?.progress(taskKey: task.taskDescription, received: task.countOfBytesReceived,
+                           expected: task.countOfBytesExpectedToReceive)
     }
 
     // Enqueue persists the job before creating its suspended task. A process exit before resume()
@@ -196,6 +218,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
                         // failed job visible until the owner clears it and requests a fresh grant.
                         try self.status(self.recover(current), finish: finish); return
                     }
+                    self.reportProgress(of: task)
                     let n = task.countOfBytesExpectedToReceive
                     finish(try Progress(state: task.state == .suspended ? .queued : .transferring,
                                         received: max(0, task.countOfBytesReceived), total: n > 0 ? n : nil).response())

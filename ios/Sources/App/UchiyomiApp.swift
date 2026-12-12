@@ -23,8 +23,15 @@ struct UchiyomiApp: App {
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await model.resume() } }
-                    else { model.suspend() }
+                    if phase == .active {
+                        if NSClassFromString("XCTestCase") == nil { BackgroundTransfers.shared.refreshProgress() }
+                        Task { await model.resume() }
+                    } else {
+                        if phase == .background && NSClassFromString("XCTestCase") == nil {
+                            BackgroundTransfers.shared.flushProgress()
+                        }
+                        model.suspend()
+                    }
                 }
         }
     }
