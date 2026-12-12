@@ -18,6 +18,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     private let configuration: URLSessionConfiguration
     private var removed = Set<UUID>()
     private var reconciled = false
+    private var activity: DownloadActivityReporter?
     private var backgroundCompletion: (() -> Void)?
     private lazy var session = URLSession(configuration: configuration, delegate: self, delegateQueue: delegates)
 
@@ -40,6 +41,13 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         delegates.underlyingQueue = queue
     }
 
+    func observeDownloads(_ sink: @escaping DownloadActivityReporter.Sink) {
+        queue.async {
+            guard self.activity == nil, let jobs = try? self.store.jobs() else { return }
+            self.activity = DownloadActivityReporter(root: self.store.root, jobs: jobs, queue: self.queue, sink: sink)
+        }
+    }
+
     /// The app delegate installs the completion handler before reconnecting to the background daemon.
     func restore(completion: @escaping () -> Void) {
         queue.async {
@@ -56,8 +64,10 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             self.session.getAllTasks { tasks in
                 let keys = Set(tasks.compactMap(\.taskDescription))
                 self.queue.async {
-                    for task in tasks where task.state == .suspended {
-                        try? self.restoreSuspendedTask(task)
+                    for task in tasks {
+                        if task.state == .suspended { try? self.restoreSuspendedTask(task) }
+                        self.activity?.progress(taskKey: task.taskDescription, received: task.countOfBytesReceived,
+                                                expected: task.countOfBytesExpectedToReceive)
                     }
                     for prior in jobs {
                         guard let job = try? self.store.job(forTask: prior.taskKey) else { continue }
@@ -81,6 +91,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
 
     private func recover(_ job: Job) throws -> Job {
         let recovered = try store.recover(job)
+        activity?.record(recovered)
         try grants.remove(job)
         return recovered
     }
@@ -151,6 +162,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             catch { try store.fail(new); throw error }
             let task = session.downloadTask(with: remote)
             task.taskDescription = new.taskKey
+            activity?.enqueue(new)
             task.resume()
             finish(try Progress(state: .queued, received: 0, total: nil).response())
         case "GET":
@@ -160,6 +172,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             if let job {
                 try grants.remove(job)
                 try store.remove(job)
+                activity?.remove(job)
                 session.getAllTasks { tasks in tasks.filter { $0.taskDescription == job.taskKey }.forEach { $0.cancel() } }
             }
             finish(HTTPResponse(status: 204))
@@ -197,6 +210,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
                 do {
                     try self.grants.removeProfile(id)
                     try self.store.removeProfile(id)
+                    self.activity?.removeProfile(id)
                     self.removed.insert(id)
                     self.session.getAllTasks { tasks in
                         tasks.filter { $0.taskDescription?.hasPrefix(id.uuidString + "/") == true }.forEach { $0.cancel() }
@@ -213,25 +227,35 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         defer { try? grants.remove(job) }
         do { try store.finish(job, response: downloadTask.response, temporary: location) }
         catch { try? store.fail(job) }
+        if let result = try? store.read(job.profile, job.id) { activity?.record(result) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         if totalBytesWritten > OfflineTransferStore.maxBytes || totalBytesExpectedToWrite > OfflineTransferStore.maxBytes {
             downloadTask.cancel()
+        } else {
+            activity?.progress(taskKey: downloadTask.taskDescription, received: totalBytesWritten,
+                               expected: totalBytesExpectedToWrite)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let job = try? store.job(forTask: task.taskDescription), job.active || error != nil else { return }
         try? store.fail(job)
+        if let result = try? store.read(job.profile, job.id) { activity?.record(result) }
         try? grants.remove(job)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let completion = backgroundCompletion
         backgroundCompletion = nil
-        DispatchQueue.main.async { completion?() }
+        activity?.flush()
+        let delivery = activity?.delivery
+        Task { @MainActor in
+            await delivery?.value
+            completion?()
+        }
     }
 
     // Background URLSession follows redirects without asking its delegate. Never preemptively

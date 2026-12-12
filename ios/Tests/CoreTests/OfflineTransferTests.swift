@@ -18,6 +18,26 @@ private final class PendingTransferProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+/// A complete chapter package served through Foundation's normal download/delegate path.
+private final class ChapterTransferProtocol: URLProtocol {
+    static let package: Data = {
+        let manifest = Data(#"{"ownerId":"reader","bookId":"chapter"}"#.utf8)
+        var length = UInt32(manifest.count).bigEndian
+        return Data("UYO1".utf8) + withUnsafeBytes(of: &length) { Data($0) } + manifest + Data([1, 2, 3])
+    }()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let data = Self.package
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/octet-stream", "Content-Length": String(data.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 struct OfflineTransferTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private let profile = ServerProfile(id: UUID(), origin: URL(string: "https://books.example:8443")!, port: 49161)
@@ -127,6 +147,33 @@ struct OfflineTransferTests {
         let orphan = session.downloadTask(with: item.endpoint)
         try service.restoreSuspendedTask(orphan)
         #expect(orphan.state == .canceling || orphan.state == .completed)
+    }
+
+    @Test func enqueueAndDownloadDelegateDriveTheActivityBeforeWebImport() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChapterTransferProtocol.self]
+        let service = BackgroundTransfers(root: root, configuration: configuration, grants: FixtureGrants())
+        actor Events {
+            var snapshots: [DownloadActivityProgress.Snapshot] = []
+            func append(_ snapshot: DownloadActivityProgress.Snapshot?) {
+                if let snapshot { snapshots.append(snapshot) }
+            }
+        }
+        let events = Events()
+        service.observeDownloads { state, _ in await events.append(state) }
+        let id = UUID()
+        let body = try JSONSerialization.data(withJSONObject: ["ownerId": "reader", "bookId": "chapter", "grant": String(repeating: "a", count: 64)])
+        #expect(await service.respond(local(id, method: "POST", body: body), profile: profile).status == 200)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await events.snapshots.last?.finished != true && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let history = await events.snapshots
+        let first = try #require(history.first), last = try #require(history.last)
+        #expect(!first.finished && first.total == 1)
+        #expect(first.id == last.id && last.finished && last.transferred == 1 && last.failed == 0)
+        #expect(last.receivedBytes == ChapterTransferProtocol.package.count)
     }
 
     @Test func firstRequestHasNoAccountCredentials() throws {
