@@ -483,9 +483,9 @@ try {
         && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length === 1,
       { timeout: 60000 });
       await shot('phone-offline-download-progress');
-      phase = 'collapsing the saved series';
+      phase = 'opening the initially collapsed series';
       const card = '[data-offline-series-list] [data-offline-series]';
-      const toggle = await page.waitForSelector(card + ' h2 button[aria-expanded="true"]');
+      const toggle = await page.waitForSelector(card + ' h2 button[aria-expanded="false"]');
       const rows = await toggle.evaluate(el => el.getAttribute('aria-controls'));
       const waitForDisclosure = expanded => page.waitForFunction((id, open) => {
         const list = document.getElementById(id);
@@ -493,13 +493,16 @@ try {
         return list && button?.getAttribute('aria-expanded') === String(open)
           && (list.getClientRects().length > 0) === open;
       }, {}, rows, expanded);
-      await tapVisible(toggle);
       await waitForDisclosure(false);
+      await tapVisible(toggle);
+      await waitForDisclosure(true);
       phase = 'saving the remaining chapters';
       releaseRest();
       await page.waitForFunction(() =>
         !document.querySelector('[data-offline-job]') && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length >= 2,
       { timeout: 60000 });
+      await waitForDisclosure(true);
+      await tapVisible(toggle);
       await waitForDisclosure(false);
       phase = 'checking the collapsed series actions';
       await tapVisible(await page.waitForSelector(card + ' button.btn-key-danger'));
@@ -510,7 +513,7 @@ try {
       await toggle.focus();
       await page.keyboard.press('Space');
       await waitForDisclosure(true);
-      ok('saved series stays collapsed across new chapters and its delete dialog, then reopens with the keyboard');
+      ok('saved series starts collapsed, stays open as chapters arrive, and reopens with the keyboard after closing');
       saved = await page.evaluate(() =>
         [...document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]')].map(a => a.getAttribute('href')));
       ok('saved chapters appeared on the open Offline page as the queue finished');
@@ -622,14 +625,15 @@ try {
     else {
       await holdOffline(true);
       try {
-        const tapped = await page.evaluate((h) => {
-          const a = [...document.querySelectorAll('a')].find((x) => x.getAttribute('href') === h);
-          if (!a) return false;
-          a.click();
-          return true;
-        }, saved[Math.floor(saved.length / 2)]);
-        if (!tapped) bad('could not tap a downloaded chapter');
+        const href = saved[Math.floor(saved.length / 2)];
+        const selector = await page.evaluate(h => `[data-offline-series] a[href="${CSS.escape(h)}"]`, href);
+        const chapter = await page.$(selector);
+        if (!chapter) bad('could not tap a downloaded chapter');
         else {
+          const toggle = await chapter.evaluateHandle(a => a.closest('[data-offline-series]').querySelector('button[aria-expanded="false"]'));
+          if (toggle.asElement()) await toggle.asElement().click();
+          await page.waitForSelector(selector, { visible: true });
+          await chapter.click();
           await sleep(9000);
           await revealChrome();
           await shot('offline-hard');

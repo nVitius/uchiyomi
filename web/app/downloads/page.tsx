@@ -39,7 +39,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
   const [loaded, setLoaded] = useState(false);
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [collapsedSeries, setCollapsedSeries] = useState<Set<string>>(() => new Set());
+  const [expandedSeries, setExpandedSeries] = useState<Set<string>>(() => new Set());
   // What a delete asks first (ConfirmDialog, UI refresh: it was window.confirm).
   const [asking, setAsking] = useState<{ kind: 'series'; seriesId: string; title: string; count: number } | { kind: 'all' } | null>(null);
   const toast = useToast();
@@ -96,7 +96,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
   };
 
   const toggleSeries = (id: string) => {
-    setCollapsedSeries(previous => {
+    setExpandedSeries(previous => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -207,7 +207,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           {Object.entries(groups).map(([seriesId, chapters]) => {
             const title = chapters[0].seriesTitle;
             const seriesBytes = savedSize(chapters);
-            const expanded = !collapsedSeries.has(seriesId);
+            const expanded = expandedSeries.has(seriesId);
             const listId = `offline-chapters-${seriesId}`;
             return (
               <section key={seriesId} className="card overflow-hidden" data-offline-series={seriesId}>
