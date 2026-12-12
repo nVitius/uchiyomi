@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { openDB } from 'idb';
 import { IDBObjectStore } from 'fake-indexeddb';
 import { setCurrentUser } from '../lib/api';
-import { getOfflineChapter, getPageBlob } from '../lib/downloads';
+import { downloadChapter, getOfflineChapter, getPageBlob } from '../lib/downloads';
 import { queueOfflineChapters, startOfflineWorker, retryOfflineJob, dismissOfflineJob } from '../lib/offlineJobs';
+import { batchBytes, DownloadRates } from '../lib/offlineDownloadProgress';
 
 const reader = 'reader', series = 'series';
 const browser = Object.assign(new EventTarget(), { __UCHIYOMI_BACKGROUND_DOWNLOADS__: false });
@@ -23,7 +24,7 @@ after(() => { for (const reset of restore) reset(); });
 
 interface QueuedBatch {
   id: string; ownerId: string; error: string | null;
-  chapters: { bookId: string; handle: string; saved: boolean; submitted: boolean }[];
+  chapters: { bookId: string; handle: string; saved: boolean; submitted: boolean; received?: number }[];
 }
 
 async function batches(): Promise<QueuedBatch[]> {
@@ -131,6 +132,153 @@ test('native hands over the batch, keeps its handles across restarts and release
   await dismissOfflineJob(reader, job.id);
   assert.deepEqual(released.sort(), [...submitted.keys()].sort());
   assert.deepEqual(await batches(), []);
+});
+
+test('a rotating native poll keeps bytes from all chapters, including after relaunch', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+  const books = Array.from({ length: 17 }, (_, n) => 'poll-' + n);
+  const received: number[] = books.map((_, n) => n === 0 ? 1000 : 20);
+  const handles = new Map<string, number>();
+  const readings: { received: number; totalBytes: number | null; bytesPerSecond: number | null }[] = [];
+  const channel = new BroadcastChannel('uchiyomi-offline-jobs');
+  channel.onmessage = ({ data }) => {
+    if (data.detail?.state === 'transferring') readings.push(data.detail);
+  };
+  t.after(() => channel.close());
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname.startsWith('/api/books/')) return Response.json({ path: '/api/offline-transfer', grant: 'test'.repeat(16) });
+    const handle = url.pathname.split('/')[3];
+    if (init?.method === 'POST') {
+      handles.set(handle, books.indexOf(JSON.parse(String(init.body)).bookId));
+      return new Response(null, { status: 201 });
+    }
+    const index = handles.get(handle);
+    if (index == null) return new Response(null, { status: 404 });
+    return Response.json({ state: 'transferring', received: received[index], total: index === 16 ? null : 2000 });
+  });
+  await queueOfflineChapters(reader, series, 'Series', books);
+  let stop = startOfflineWorker(reader);
+  t.after(() => stop());
+  await t.waitFor(() => assert.equal(readings[0]?.received, 1300));
+  received[16] = 50;
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(() => assert.equal(readings.at(-1)?.received, 1350));
+  assert.equal(readings.at(-1)?.totalBytes, null, 'one unknown length makes the batch size unknown');
+  assert.equal((await batches())[0].chapters.filter(c => c.saved).length, 0);
+  stop();
+  readings.length = 0;
+  received[0] = 1060;
+  stop = startOfflineWorker(reader);
+  await t.waitFor(() => assert.equal(readings[0]?.received, 1410));
+  assert.equal(readings[0].bytesPerSecond, null, 'bytes already downloaded in the background are not a speed sample');
+});
+
+test('batch bytes include only known lengths and retain completed chapter bytes', () => {
+  const finished = { saved: true, received: 200 };
+  const loading = { saved: false, received: 75, expected: 400 };
+  assert.deepEqual(batchBytes([finished, loading]), { received: 275, totalBytes: 600 });
+  assert.deepEqual(batchBytes([finished, loading, { saved: false }]), { received: 275, totalBytes: null });
+  assert.deepEqual(batchBytes([{ saved: true }, loading]), { received: 75, totalBytes: null });
+});
+
+test('batch speed counts overlapping and completed downloads in the same window and resets after suspension', () => {
+  const rates = new DownloadRates();
+  rates.observe('a', 1000, 0);
+  rates.observe('b', 500, 0);
+  rates.observe('a', 1200, 500);
+  assert.equal(rates.recent(500), null);
+  rates.observe('a', 1600, 800);
+  rates.finish('a');
+  rates.observe('b', 600, 2000);
+  assert.equal(rates.recent(2000), 350);
+  rates.observe('b', 600, 7500);
+  assert.equal(rates.recent(7500), 0);
+  assert.equal(rates.recent(14000), null);
+  rates.reset();
+  rates.observe('b', 5000, 20000);
+  assert.equal(rates.recent(20000), null);
+  rates.observe('b', 7000, 40000);
+  assert.equal(rates.recent(40000), 100, 'a long interval between polls does not turn into a speed spike');
+});
+
+test('foreground bytes advance within a page; saved pages advance only after the write', { timeout: 5000 }, async t => {
+  const book = 'streamed-pages';
+  const info = await manifest(book).json();
+  const partial = Promise.withResolvers<void>();
+  const finishPage = Promise.withResolvers<void>();
+  const progress: number[][] = [];
+  let time = 0;
+  t.mock.method(performance, 'now', () => time);
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/download-manifest')) return Response.json({
+      ...info, pageCount: 2, pages: [info.pages[0], { ...info.pages[0], number: 2, url: '/pages/two' }],
+    });
+    if (url === '/api/downloads') return Response.json({});
+    if (url === '/pages/two') return new Response('123');
+    let first = true;
+    return new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (first) {
+          first = false;
+          time += 500;
+          controller.enqueue(Uint8Array.of(1, 2));
+        } else {
+          await finishPage.promise;
+          time += 1000;
+          controller.enqueue(Uint8Array.of(3, 4));
+          controller.close();
+        }
+      },
+    }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'image/png' } });
+  });
+  const work = downloadChapter(book, (done, total, received) => {
+    progress.push([done, total, received]);
+    if (done === 0 && received === 2) partial.resolve();
+  }, reader);
+  try {
+    await partial.promise;
+    assert.equal(await getOfflineChapter(book, reader), undefined);
+  } finally { finishPage.resolve(); }
+  await work;
+  assert.ok(progress.some(([done, , received]) => done === 1 && received === 4));
+  assert.deepEqual(progress.at(-1), [2, 2, 7]);
+  assert.equal((await getPageBlob(book, 1, reader))?.type, 'image/png');
+});
+
+test('a stalled foreground transfer shows zero speed before the current page completes', { timeout: 5000 }, async t => {
+  const book = 'stalled-page';
+  const waiting = Promise.withResolvers<void>(), downloading = Promise.withResolvers<void>(), stalled = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<void>();
+  let time = 0;
+  t.mock.method(performance, 'now', () => time);
+  let page!: ReadableStreamDefaultController<Uint8Array>;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/download-manifest')) return manifest(book);
+    if (url === '/api/downloads') return Response.json({});
+    return new Response(new ReadableStream<Uint8Array>({ start(controller) { page = controller; } }));
+  });
+  const channel = new BroadcastChannel('uchiyomi-offline-jobs');
+  channel.onmessage = ({ data: { detail } }) => {
+    if (detail?.state !== 'saving' || detail.pagesTotal !== 1 || detail.pagesDone !== 0) return;
+    if (!detail.received) waiting.resolve();
+    else if (detail.bytesPerSecond > 0) downloading.resolve();
+    else if (detail.bytesPerSecond === 0) stalled.resolve();
+  };
+  await queueOfflineChapters(reader, series, 'Series', [book]);
+  const stop = startOfflineWorker(reader, () => saved.resolve());
+  t.after(() => { stop(); channel.close(); });
+  await waiting.promise;
+  time = 2000;
+  page.enqueue(new Uint8Array(1000));
+  await downloading.promise;
+  time = 12000;
+  await stalled.promise;
+  assert.equal(await getOfflineChapter(book, reader), undefined);
+  page.close();
+  await saved.promise;
 });
 
 test('a wrapper connected to a server without transfer tickets downloads in the foreground', async t => {
@@ -266,6 +414,8 @@ test('a later ready chapter becomes readable while the first is transferring and
   browser.dispatchEvent(new Event('online'));
   await t.waitFor(async () => assert.equal((await batches())[0]?.error, 'transfer'), { timeout: 5000 });
   const [job] = await batches();
+  assert.equal(job.chapters.find(c => c.bookId === second)?.received, files.get(second)!.length,
+    'saving the pages locally must not count the chapter package twice');
   firstState = 'ready';
   await retryOfflineJob(reader, job.id);
   await t.waitFor(async () => assert.equal((await batches()).length, 0), { timeout: 5000 });
