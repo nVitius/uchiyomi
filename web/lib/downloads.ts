@@ -35,6 +35,8 @@ export interface OfflineChapter {
   pageCount: number;
   readingDirection?: string;
   totalBytes: number;
+  /** Older records copied the server's estimate, which can omit some or all page sizes. */
+  sizeMeasured?: true;
   savedAt: number;
   /** Identifies the committed copy awaiting its server completion report. Older copies have no pending report. */
   pendingDownloadReport?: string;
@@ -209,6 +211,68 @@ export async function listDownloads(expectedOwnerId?:string|null): Promise<Offli
     if(!sameActor(actor))return [];
     return all.sort((a, b) => b.savedAt - a.savedAt);
   } catch { return []; }
+}
+
+/** Only the Offline page needs the sizes. Show its chapter links immediately while measuring older copies. */
+export async function listDownloadsWithSizes(owner: string, onListed?: (items: OfflineChapter[]) => void, signal?: AbortSignal): Promise<OfflineChapter[]> {
+  const items = await listDownloads(owner);
+  if (!sameActor(owner) || signal?.aborted) return [];
+  if (items.every(c => c.sizeMeasured)) return items;
+  onListed?.(items);
+
+  const result: OfflineChapter[] = [];
+  for (const chapter of items) {
+    if (!sameActor(owner) || signal?.aborted) return [];
+    if (chapter.sizeMeasured) result.push(chapter);
+    else {
+      try {
+        const measured = await measureSavedChapter(owner, chapter.bookId, signal);
+        if (measured) result.push(measured);
+      } catch {
+        // A storage error must not take away the link to a saved chapter.
+        result.push(chapter);
+      }
+    }
+  }
+  return sameActor(owner) && !signal?.aborted ? result : [];
+}
+
+async function measureSavedChapter(owner: string, bookId: string, signal?: AbortSignal): Promise<OfflineChapter | undefined> {
+  const d = await db();
+  assertActor(owner);
+  signal?.throwIfAborted();
+  // Read the current copy and update only its metadata in one transaction. A concurrent delete,
+  // re-download or reading-position change cannot be overwritten by an older list snapshot.
+  const tx = d.transaction(['chapters', 'pages'], 'readwrite');
+  let measured: OfflineChapter | undefined;
+  try {
+    const chapters = tx.objectStore('chapters');
+    const chapter: OfflineChapter | undefined = await chapters.get(chapterKey(bookId, owner));
+    if (chapter && !chapter.sizeMeasured) {
+      let totalBytes = 0;
+      const pages = tx.objectStore('pages');
+      for (const page of chapter.pages) {
+        assertActor(owner);
+        signal?.throwIfAborted();
+        const blob: Blob | undefined = await pages.get(pageKey(bookId, page.number, owner));
+        totalBytes += blob?.size ?? 0;
+      }
+      assertActor(owner);
+      signal?.throwIfAborted();
+      measured = { ...chapter, totalBytes, sizeMeasured: true };
+      await chapters.put(measured);
+    }
+    assertActor(owner);
+    signal?.throwIfAborted();
+    await tx.done;
+    return measured ?? chapter;
+  } catch (error) {
+    try { tx.abort(); } catch { /* already finished */ }
+    await tx.done.catch(() => {});
+    // At quota, the size we just read is still usable even if it could not be cached.
+    if (measured && sameActor(owner) && !signal?.aborted) return measured;
+    throw error;
+  }
 }
 
 // Keep progress, page corrections, and report acknowledgements from overwriting one another across tabs.
@@ -398,11 +462,11 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
   if (attemptId) { await d.delete('pages', range); assertActor(actor); }
   const manifest = source?.manifest ?? await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`, { expectedOwnerId: actor });
   assertActor(actor);
-  const report = (status: 'downloading' | 'complete') => api('/api/downloads', {
+  const report = (status: 'downloading' | 'complete', bytes: number) => api('/api/downloads', {
     expectedOwnerId: actor,
-    json: { bookId, seriesId: manifest.seriesId, deviceId: deviceId(), status, pageCount: manifest.pageCount, bytes: manifest.totalBytes },
+    json: { bookId, seriesId: manifest.seriesId, deviceId: deviceId(), status, pageCount: manifest.pageCount, bytes },
   }).catch(() => {});
-  if (!source) await report('downloading');
+  if (!source) await report('downloading', manifest.totalBytes);
 
   assertActor(actor);
   let done = 0;
@@ -445,7 +509,8 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
     number: manifest.number,
     pageCount: manifest.pageCount,
     readingDirection: manifest.readingDirection,
-    totalBytes: manifest.totalBytes,
+    totalBytes: received,
+    sizeMeasured: true,
     savedAt: Date.now(),
     ...(source ? { pendingDownloadReport: crypto.randomUUID() } : {}),
     // ⚠️ `missing` is copied beside `junk` or the offline reader loses it: this record is what the reader
@@ -473,7 +538,7 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
   invalidateDownloadedSeries();
   assertActor(actor);
   // A staged file must be readable even if the device returned in Airplane Mode.
-  if (!source) await report('complete');
+  if (!source) await report('complete', meta.totalBytes);
   else void sendDownloadReport(meta);
   assertActor(actor);
   return meta;
