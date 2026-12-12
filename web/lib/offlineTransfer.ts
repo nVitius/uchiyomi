@@ -10,6 +10,7 @@ export type TransferStatus = { state: 'queued' | 'transferring' | 'ready' | 'fai
 // WebKit can lose a loopback connection during suspension, including halfway through
 // reading its body. The iOS transfer and staged file outlive that connection.
 export class DeviceDownloaderUnavailable extends Error {}
+export class InvalidChapterBundle extends Error {}
 
 async function deviceIO<T>(operation: Promise<T>): Promise<T> {
   try { return await operation; }
@@ -72,13 +73,13 @@ export async function openChapterBundle(owner: string, bookId: string, seriesId:
     chunk = new Uint8Array(await chunkAt(offset));
     pos = 0;
     offset += chunk.byteLength;
-    if (chunk.byteLength > 1024 * 1024 || offset > 2 ** 31) throw new Error('Oversized offline bundle');
+    if (chunk.byteLength > 1024 * 1024 || offset > 2 ** 31) throw new InvalidChapterBundle('Oversized offline bundle');
     return chunk.length > 0;
   };
   const take = async (count: number) => {
     const parts: Uint8Array<ArrayBuffer>[] = [];
     while (count > 0) {
-      if (pos === chunk.length && !await next()) throw new Error('Incomplete offline bundle');
+      if (pos === chunk.length && !await next()) throw new InvalidChapterBundle('Incomplete offline bundle');
       const part = chunk.subarray(pos, pos + count);
       parts.push(part);
       pos += part.length;
@@ -88,21 +89,24 @@ export async function openChapterBundle(owner: string, bookId: string, seriesId:
   };
   const length = async (limit: number) => {
     const size = new DataView(await (await take(4)).arrayBuffer()).getUint32(0);
-    if (size === 0 || size > limit) throw new Error('Invalid offline bundle length');
+    if (size === 0 || size > limit) throw new InvalidChapterBundle('Invalid offline bundle length');
     return size;
   };
-  if (await (await take(4)).text() !== 'UYO1') throw new Error('Unrecognized offline bundle');
-  const manifest: DownloadManifest & { ownerId: string } = JSON.parse(await (await take(await length(4 * 1024 ** 2))).text());
+  if (await (await take(4)).text() !== 'UYO1') throw new InvalidChapterBundle('Unrecognized offline bundle');
+  const header = await (await take(await length(4 * 1024 ** 2))).text();
+  let manifest: DownloadManifest & { ownerId: string };
+  try { manifest = JSON.parse(header); }
+  catch { throw new InvalidChapterBundle('Invalid offline manifest'); }
   if (!manifest || manifest.ownerId !== owner || manifest.bookId !== bookId || manifest.seriesId !== seriesId ||
     !Array.isArray(manifest.pages) || !manifest.pages.length || manifest.pages.length > 2000 || manifest.pageCount !== manifest.pages.length ||
     !manifest.pages.every(p => p && Number.isSafeInteger(p.number) && p.number >= 0) ||
-    new Set(manifest.pages.map(p => p.number)).size !== manifest.pages.length) throw new Error('Mismatched offline manifest');
+    new Set(manifest.pages.map(p => p.number)).size !== manifest.pages.length) throw new InvalidChapterBundle('Mismatched offline manifest');
   let page = 0;
   return { manifest, readPage: async () => {
-    if (page >= manifest.pageCount) throw new Error('Unexpected offline page');
+    if (page >= manifest.pageCount) throw new InvalidChapterBundle('Unexpected offline page');
     const bytes = await take(await length(64 * 1024 ** 2));
     page++;
-    if (page === manifest.pageCount && (pos < chunk.length || await next())) throw new Error('Trailing offline data');
+    if (page === manifest.pageCount && (pos < chunk.length || await next())) throw new InvalidChapterBundle('Trailing offline data');
     return imageBlob(bytes);
   } };
 }
