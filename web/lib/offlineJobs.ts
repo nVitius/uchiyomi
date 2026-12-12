@@ -3,12 +3,12 @@ import { useSyncExternalStore } from 'react';
 import { ApiError, getCurrentUser } from './api';
 import { serverReachableHint } from './desktop';
 import { clearOfflineAttempt, downloadChapter, flushOfflineDownloadReports, invalidateDownloadedSeries, isDownloaded } from './downloads';
-import { inspectTransfer, releaseTransfer, stagedChapter, submitTransfer, supportsBackgroundDownloads } from './offlineTransfer';
+import { DeviceDownloaderUnavailable, inspectTransfer, releaseTransfer, stagedChapter, submitTransfer, supportsBackgroundDownloads } from './offlineTransfer';
 import { batchBytes, type ChapterBytes, DownloadRates } from './offlineDownloadProgress';
 
-export type OfflineFailure = 'storage' | 'network' | 'transfer';
+export type OfflineFailure = 'storage' | 'network' | 'transfer' | 'device';
 type Finished = (result: { id: string; saved: number; total: number; error: OfflineFailure | null }) => void;
-type State = 'queued' | 'saving' | 'transferring' | 'preparing' | 'failed';
+type State = 'queued' | 'saving' | 'transferring' | 'preparing' | 'reconnecting' | 'failed';
 export interface OfflineJob {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; bookIds: string[];
   saved: number; state: State; pagesDone: number; pagesTotal: number;
@@ -83,7 +83,8 @@ async function editFailed(ownerId: string, jobId: string, dismiss: boolean) {
       const status = chapter.submitted && !dismiss ? await inspectTransfer(ownerId, chapter.handle) : null;
       const keep = status && status.state !== 'failed' && chapter.problem !== 'transfer';
       if (!keep) {
-        if (chapter.submitted) await releaseTransfer(ownerId, chapter.handle);
+        // A lost submission reply leaves submitted false even if iOS accepted the handle.
+        if (chapter.submitted || (dismiss && !row.foreground)) await releaseTransfer(ownerId, chapter.handle);
         chapter.submitted = false;
         delete chapter.received;
         delete chapter.expected;
@@ -108,9 +109,10 @@ async function exclusive(id: string, run: () => Promise<void>, skipBusy = false)
   } else await run();
 }
 
-function classify(error: unknown): OfflineFailure {
+function classify(error: unknown, usesServer: boolean): OfflineFailure {
   if (error instanceof DOMException && error.name === 'QuotaExceededError') return 'storage';
-  if (!serverReachableHint() || error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return 'network';
+  if (error instanceof DeviceDownloaderUnavailable) return 'device';
+  if (usesServer && (!serverReachableHint() || error instanceof TypeError || (error instanceof ApiError && error.status >= 500))) return 'network';
   return 'transfer';
 }
 
@@ -122,6 +124,9 @@ class Worker {
   private foregroundRateTimer?: ReturnType<typeof setInterval>;
   private build = 0;
   private details = new Map<string, Detail>();
+  // Give the reader's on-device connection time to recover after unlock. Only count time
+  // spent trying in the foreground; suspending the reader doesn't cancel URLSession.
+  private reconnectSince = new Map<string, number>();
   private pollFrom = new Map<string, number>();
   private rates = new Map<string, DownloadRates>();
   constructor(readonly owner: string, private readonly onFinished?: Finished) {
@@ -138,7 +143,8 @@ class Worker {
   }
   get active() { return current === this && isOwner(this.owner); }
   stop() { clearTimeout(this.timer); clearInterval(this.foregroundRateTimer); this.channel?.close(); }
-  resetRates() {
+  resetAfterVisibilityChange() {
+    this.reconnectSince.clear();
     for (const rates of this.rates.values()) rates.reset();
     for (const [id, detail] of this.details) {
       if (detail.bytesPerSecond != null) this.update(id, { ...detail, bytesPerSecond: null }, false);
@@ -167,6 +173,7 @@ class Worker {
     if (this.active && version === this.build) {
       const ids = new Set(rows.map(r => r.id));
       for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id);
+      for (const id of this.reconnectSince.keys()) if (!ids.has(id)) this.reconnectSince.delete(id);
       for (const id of this.pollFrom.keys()) if (!ids.has(id)) this.pollFrom.delete(id);
       for (const id of this.rates.keys()) if (!ids.has(id)) this.rates.delete(id);
       publish(rows.map(r => summary(r, this.details.get(r.id))));
@@ -192,10 +199,24 @@ class Worker {
         const db = await database();
         const batch = await db.get('jobs', row.id);
         if (!this.active || !batch || batch.error || batch.ownerId !== this.owner) return;
-        try { await this.advance(db, batch); }
-        catch (error) {
+        if (document.visibilityState === 'hidden' && this.reconnectSince.has(row.id)) return;
+        try {
+          await this.advance(db, batch);
+          this.reconnectSince.delete(row.id);
+        } catch (error) {
           if (!this.active) return;
-          batch.error = classify(error);
+          if (error instanceof DeviceDownloaderUnavailable) {
+            const now = performance.now();
+            const since = this.reconnectSince.get(row.id) ?? now;
+            this.reconnectSince.set(row.id, since);
+            if (document.visibilityState === 'hidden' || now - since < 30_000) {
+              this.update(row.id, { state: 'reconnecting', pagesDone: 0, pagesTotal: 0,
+                ...batchBytes(batch.chapters), bytesPerSecond: null });
+              return;
+            }
+            this.reconnectSince.delete(row.id);
+          }
+          batch.error = classify(error, batch.foreground);
           await db.put('jobs', batch);
           await this.refresh();
           this.finished(batch);
@@ -257,11 +278,16 @@ class Worker {
           } else {
             // Jobs already handed to iOS can still finish and be imported without a connection.
             outcomes.forEach((result, n) => {
-              if (result.status === 'rejected') waiting[i + n].problem = classify(result.reason);
+              if (result.status === 'rejected' && !(result.reason instanceof DeviceDownloaderUnavailable))
+                waiting[i + n].problem = classify(result.reason, true);
             });
           }
         }
         await save();
+        // Keep successful submissions from this group. A lost POST response is reconciled
+        // by inspecting the same handle next time, before requesting another ticket.
+        const disconnected = outcomes.find(r => r.status === 'rejected' && r.reason instanceof DeviceDownloaderUnavailable);
+        if (!batch.foreground && disconnected?.status === 'rejected') throw disconnected.reason;
       }
     }
     const outstanding = batch.chapters.filter(c => !c.saved && !c.problem);
@@ -312,7 +338,11 @@ class Worker {
       } catch (error) {
         rates.finish(c.handle);
         if (!this.active) return;
-        const reason = classify(error);
+        if (error instanceof DeviceDownloaderUnavailable) {
+          if (bytesChanged) await save();
+          throw error;
+        }
+        const reason = classify(error, batch.foreground);
         if (batch.foreground || reason === 'storage') throw error;
         c.problem = reason;
         await save();
@@ -345,7 +375,7 @@ export function startOfflineWorker(owner: string, onFinished?: Finished) {
     if (worker.active && document.visibilityState !== 'hidden' && serverReachableHint())
       void flushOfflineDownloadReports(owner).catch(() => {});
   };
-  const visibilityChanged = () => { worker.resetRates(); resume(); };
+  const visibilityChanged = () => { worker.resetAfterVisibilityChange(); resume(); };
   resume();
   window.addEventListener('online', resume);
   document.addEventListener('visibilitychange', visibilityChanged);

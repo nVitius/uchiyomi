@@ -424,3 +424,82 @@ test('a later ready chapter becomes readable while the first is transferring and
   assert.equal((await getOfflineChapter(second, reader))?.savedAt, completed?.savedAt);
   assert.equal(await (await getPageBlob(first, 1, reader))?.text(), 'page');
 });
+
+test('a suspended local gateway resumes the same native download without reporting a server outage', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+  const book = 'resumed-local-gateway', file = await bundle(book);
+  let grants = 0, submissions = 0, notifications = 0, interrupted = false;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/downloads') return Response.json({});
+    if (url.pathname.startsWith('/api/books/')) {
+      grants++;
+      return Response.json({ path: '/api/offline-transfer', grant: 'test'.repeat(16) });
+    }
+    if (init?.method === 'POST') { submissions++; return new Response(null, { status: 201 }); }
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    if (!submissions) return new Response(null, { status: 404 });
+    if (url.pathname.endsWith('/data')) {
+      if (!interrupted) {
+        interrupted = true;
+        throw new TypeError('Load failed');
+      }
+      return new Response(Uint8Array.from(file.subarray(Number(url.searchParams.get('offset')))));
+    }
+    return Response.json({ state: 'ready', received: file.length, total: file.length });
+  });
+  await queueOfflineChapters(reader, series, 'Series', [book]);
+  const stop = startOfflineWorker(reader, result => { if (result.error) notifications++; });
+  t.after(stop);
+  await t.waitFor(() => assert.ok(interrupted));
+  browserValue(navigator, 'onLine', false); // The ready file is on the phone.
+  document.dispatchEvent(new Event('visibilitychange'));
+  await t.waitFor(async () => assert.equal((await batches()).length, 0), { timeout: 5000 });
+  assert.equal(await (await getPageBlob(book, 1, reader))?.text(), 'page');
+  assert.equal(grants, 1); assert.equal(submissions, 1); assert.equal(notifications, 0);
+});
+
+test('a lost native submission reply can be recovered by its handle after the device downloader reconnects', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+  const book = 'lost-native-reply', file = await bundle(book);
+  let now = 100, grants = 0, submissions = 0, available = false;
+  let accepted: string | null = null;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/downloads') return Response.json({});
+    if (url.pathname.startsWith('/api/books/')) {
+      grants++;
+      return Response.json({ path: '/api/offline-transfer', grant: 'test'.repeat(16) });
+    }
+    const handle = url.pathname.split('/')[3];
+    if (init?.method === 'POST') {
+      submissions++; accepted = handle;
+      throw new TypeError('Load failed');
+    }
+    if (!accepted) return new Response(null, { status: 404 });
+    assert.equal(handle, accepted);
+    if (!available) throw new TypeError('Load failed');
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    if (url.pathname.endsWith('/data')) return new Response(Uint8Array.from(file.subarray(Number(url.searchParams.get('offset')))));
+    return Response.json({ state: 'ready', received: file.length, total: file.length });
+  });
+  const channel = new BroadcastChannel('uchiyomi-offline-jobs');
+  const reconnecting = Promise.withResolvers<void>();
+  channel.onmessage = ({ data }) => { if (data.detail?.state === 'reconnecting') reconnecting.resolve(); };
+  t.after(() => channel.close());
+  await queueOfflineChapters(reader, series, 'Series', [book]);
+  const stop = startOfflineWorker(reader);
+  t.after(stop);
+  await reconnecting.promise;
+  now += 31_000;
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(async () => assert.equal((await batches())[0]?.error, 'device'));
+  const [row] = await batches();
+  available = true;
+  await retryOfflineJob(reader, row.id);
+  await t.waitFor(async () => assert.equal((await batches()).length, 0));
+  assert.equal(submissions, 1);
+  assert.equal(grants, 1);
+  assert.equal(await (await getPageBlob(book, 1, reader))?.text(), 'page');
+});
