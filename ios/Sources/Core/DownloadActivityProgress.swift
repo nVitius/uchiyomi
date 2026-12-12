@@ -1,0 +1,163 @@
+import Foundation
+
+/// Tracks the chapters handed to URLSession together. Keep completed entries until the last
+/// transfer finishes, even when the reader has already imported and released their files.
+struct DownloadActivityProgress: Codable {
+    struct Chapter: Codable {
+        let profile: UUID
+        var state: OfflineTransferStore.State
+        var received: Int64
+        var expected: Int64?
+    }
+
+    struct Snapshot: Equatable {
+        let id: UUID
+        let total: Int
+        let transferred: Int
+        let failed: Int
+        let receivedBytes: Int64
+        let expectedBytes: Int64?
+        var finished: Bool { transferred + failed == total }
+    }
+
+    private(set) var id = UUID()
+    private(set) var chapters: [UUID: Chapter] = [:]
+    var snapshot: Snapshot {
+        var transferred = 0, failed = 0
+        var received: Int64 = 0, expected: Int64? = 0
+        for chapter in chapters.values {
+            if chapter.state == .ready { transferred += 1 }
+            if chapter.state == .failed { failed += 1 }
+            received += chapter.received
+            if let bytes = chapter.expected { expected = expected.map { $0 + bytes } }
+            else { expected = nil }
+        }
+        return Snapshot(id: id, total: chapters.count, transferred: transferred, failed: failed,
+                        receivedBytes: received, expectedBytes: expected)
+    }
+
+    mutating func record(_ job: OfflineTransferStore.Job) {
+        var chapter = chapters[job.attempt] ?? Chapter(profile: job.profile, state: job.state, received: 0)
+        chapter.state = job.state
+        if job.state == .ready { chapter.received = job.bytes; chapter.expected = job.bytes }
+        chapters[job.attempt] = chapter
+    }
+
+    mutating func progress(_ attempt: UUID, received: Int64, expected: Int64) {
+        guard var chapter = chapters[attempt], chapter.state == .queued || chapter.state == .transferring else { return }
+        chapter.state = .transferring
+        chapter.received = max(chapter.received, received)
+        chapter.expected = expected > 0 ? max(chapter.received, expected) : nil
+        chapters[attempt] = chapter
+    }
+
+    mutating func remove(_ attempt: UUID) { chapters.removeValue(forKey: attempt) }
+    mutating func removeProfile(_ profile: UUID) { chapters = chapters.filter { $0.value.profile != profile } }
+
+    mutating func reconcile(_ jobs: [OfflineTransferStore.Job]) {
+        let existing = Set(jobs.map(\.attempt))
+        for (attempt, chapter) in chapters where !existing.contains(attempt)
+            && (chapter.state == .queued || chapter.state == .transferring) {
+            chapters[attempt]?.state = .failed
+        }
+        for job in jobs where chapters[job.attempt] != nil || job.active { record(job) }
+    }
+}
+
+/// Accessed only on the background session's serial delegate queue. ActivityKit is optional;
+/// neither its availability nor a presentation error can fail a download.
+final class DownloadActivityReporter {
+    typealias Snapshot = DownloadActivityProgress.Snapshot
+    typealias Sink = (Snapshot?, _ canStart: Bool) async -> Void
+
+    private let file: URL
+    private let sink: Sink
+    private let queue: DispatchQueue
+    private var deferred: DispatchWorkItem?
+    private var dirty = false
+    private var batch: DownloadActivityProgress
+    private var lastPublish = -Double.infinity
+    private(set) var delivery: Task<Void, Never>?
+
+    init(root: URL, jobs: [OfflineTransferStore.Job], queue: DispatchQueue, sink: @escaping Sink) {
+        file = root.appendingPathComponent("live-activity.json")
+        self.sink = sink
+        self.queue = queue
+        let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(DownloadActivityProgress.self, from: $0) }
+        let newWave = saved?.snapshot.finished != false && jobs.contains(where: \.active)
+        batch = newWave ? DownloadActivityProgress() : saved ?? DownloadActivityProgress()
+        // An imported chapter may no longer have its transfer record; the checkpoint keeps its count.
+        batch.reconcile(jobs)
+        changed(immediate: true, canStart: (saved == nil || newWave) && !batch.chapters.isEmpty)
+    }
+
+    func enqueue(_ job: OfflineTransferStore.Job) {
+        let start = batch.chapters.isEmpty || batch.snapshot.finished
+        if start { batch = DownloadActivityProgress() }
+        batch.record(job)
+        changed(immediate: start, canStart: start)
+    }
+
+    func progress(taskKey: String?, received: Int64, expected: Int64) {
+        guard let last = taskKey?.split(separator: "/").last, let attempt = UUID(uuidString: String(last)),
+              batch.chapters[attempt] != nil else { return }
+        batch.progress(attempt, received: received, expected: expected)
+        changed(checkpoint: false)
+    }
+
+    func record(_ job: OfflineTransferStore.Job) {
+        guard batch.chapters[job.attempt]?.state != job.state, batch.chapters[job.attempt] != nil else { return }
+        batch.record(job)
+        changed(immediate: batch.snapshot.finished)
+    }
+
+    func remove(_ job: OfflineTransferStore.Job) {
+        // A ready chapter is released as soon as the reader imports it. It still counts.
+        guard job.active, batch.chapters[job.attempt] != nil else { return }
+        batch.remove(job.attempt)
+        changed(immediate: batch.snapshot.finished)
+    }
+
+    func removeProfile(_ profile: UUID) {
+        guard batch.chapters.values.contains(where: { $0.profile == profile }) else { return }
+        batch.removeProfile(profile)
+        changed(immediate: true)
+    }
+
+    private func changed(immediate: Bool = false, canStart: Bool = false, checkpoint: Bool = true) {
+        dirty = true
+        // Structural changes can be followed by the web reader deleting the staged file.
+        // Persist their counts immediately; subsequent byte callbacks can be coalesced.
+        if checkpoint { save() }
+        let delay = 5 - (ProcessInfo.processInfo.systemUptime - lastPublish)
+        if immediate || delay <= 0 {
+            flush(canStart: canStart)
+        } else if deferred == nil {
+            let item = DispatchWorkItem { [weak self] in self?.flush() }
+            deferred = item
+            queue.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    private func save() {
+        if batch.chapters.isEmpty { try? FileManager.default.removeItem(at: file) }
+        else {
+            // The transfer store creates this protected directory before the first enqueue.
+            try? JSONEncoder().encode(batch).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    func flush(canStart: Bool = false) {
+        deferred?.cancel()
+        deferred = nil
+        guard dirty else { return }
+        dirty = false
+        let snapshot = batch.chapters.isEmpty ? nil : batch.snapshot
+        lastPublish = ProcessInfo.processInfo.systemUptime
+        let prior = delivery
+        delivery = Task { [sink] in
+            await prior?.value
+            await sink(snapshot, canStart)
+        }
+    }
+}

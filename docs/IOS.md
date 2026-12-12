@@ -6,7 +6,7 @@ This experimental source beta integrates the SwiftUI/WKWebView client from [PR #
 
 ## Compatible server
 
-Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native background downloads, native push and App Store distribution are outside this candidate.
+Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native push and App Store distribution are outside this candidate.
 
 `npm --prefix web run build` generates public `/mobile-assets.json` with native protocol **2**, offline database schema **2**, the web version, static files, byte sizes, hashes and deterministic build identity. A missing manifest returns JSON 404, never the HTML fallback. Both the BFF and split nginx static server support this route.
 
@@ -91,6 +91,12 @@ Compatible wrappers render navigation in the Duo's native side rail whenever iOS
 The platform-independent `NavigationTransport` contract keeps routing and account checks in the web app; only the iOS adapter knows WebKit. Its optional navigation capability is version 2, separate from the unchanged cache protocol and offline schema. The host validates origin, main frame, document/session identity, revisions, fixed action IDs and image dimensions before acknowledging a presentation. Until that acknowledgement, or after a disconnect/reset, web navigation remains available. The live system side/bottom hint starts or retires navigation sessions when the available toolbar edge changes; the native handler independently rejects navigation messages when no side rail is available. Older wrappers/frontends retain the existing web side/bottom layout hint. Browsers and PWAs keep their web navigation. Folding, rotation and safe-area behaviour on a physical Duo remain device acceptance checks.
 
 On a full launch or server selection, the app checks the manifest. Changed assets are staged separately, hash-checked, and activated atomically only after the complete inventory is verified again. Foreground resume does not replace the interface mid-chapter. A compatible previous generation remains available if downloading fails or the new interface cannot acknowledge startup. A reachable server declaring an incompatible protocol/schema cannot be used through a saved older frontend. That refusal is stored across cache instances and app restarts, blocks manual Restore too, and clears only after a validated compatible server manifest. Normal offline fallback remains available when no incompatibility has been recorded. Offline launch revalidates the saved inventory and hashes too.
+
+## Lock Screen download progress
+
+Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. It shows a byte total when the server supplies the lengths for all transfers. The display updates when iOS delivers progress, which may be less frequent while the phone is locked. The reader imports transferred chapters into its offline library when it runs again.
+
+The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.
 
 ## Native privacy and uploads
 
