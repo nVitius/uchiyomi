@@ -2,7 +2,7 @@
   "_meta": {
     "language": "ru",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4862
+    "strings": 4863
   },
   "1 check found something": "1 проверка нашла проблему",
   "1 member": "1 участник",
@@ -4863,6 +4863,7 @@
   "Downloaded": "Скачано",
   "Download speed": "Скорость скачивания",
   "{rate}/s": "{rate}/с",
+  "Couldn’t save the chapter for offline reading. Retry to use the copy already on this device.": "Не удалось сохранить главу для чтения без интернета. Повторите попытку, чтобы использовать копию, которая уже есть на устройстве.",
   "Current chapter": "Текущая глава",
   "Reconnecting to the downloader on this device…": "Восстанавливается связь с диспетчером загрузок на устройстве…",
   "Could not reconnect to the downloader on this device. Try again.": "Не удалось восстановить связь с диспетчером загрузок на устройстве. Попробуйте ещё раз."
