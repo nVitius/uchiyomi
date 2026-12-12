@@ -28,15 +28,19 @@ export function useHostNavigation(state: NavigationPresentation, options: {
       // Match the web links: selecting a destination also clears query-backed views.
       if (href) options.navigate(href);
     };
+    let revision: string | null = null;
     let next: NavigationController | null = null;
     const updateAvailability = () => {
-      if (!transport.available()) {
-        next?.dispose(); next = null; controller.current = null;
-      } else if (!next) {
-        next = new NavigationController(transport, crypto.randomUUID(), current.current.state, onAction, setHostNavigationActive);
-        controller.current = next;
-        next.start();
-      }
+      const currentRevision = transport.availabilityRevision();
+      if (currentRevision === revision) return;
+      revision = currentRevision;
+      next?.dispose();
+      next = null;
+      controller.current = null;
+      if (currentRevision === null) return;
+      next = new NavigationController(transport, crypto.randomUUID(), current.current.state, onAction, setHostNavigationActive);
+      controller.current = next;
+      next.start();
     };
     const unobserve = transport.observeAvailability(updateAvailability);
     updateAvailability();

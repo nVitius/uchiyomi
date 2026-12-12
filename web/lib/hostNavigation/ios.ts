@@ -1,3 +1,4 @@
+import { NATIVE_LAYOUT_ATTRIBUTE, NATIVE_LAYOUT_REVISION_ATTRIBUTE } from '../nativeLayout';
 import type { NavigationTransport, WebNavigationMessage } from './controller';
 
 interface IOSNavigationCapability {
@@ -13,12 +14,18 @@ export function iosNavigationTransport(scope: unknown, root: HTMLElement | undef
   if (marker?.platform !== 'ios' || marker.protocolVersion !== 2 || capability?.version !== 2 ||
       typeof capability.send !== 'function' || typeof capability.subscribe !== 'function') return null;
   return {
-    // Reuse the wrapper's existing live layout hint. Width is not a device/rail detector.
-    available: () => root?.getAttribute('data-native-navigation-layout') === 'side',
+    availabilityRevision: () => {
+      if (!root) return null;
+      const layout = root.getAttribute(NATIVE_LAYOUT_ATTRIBUTE);
+      const revision = root.getAttribute(NATIVE_LAYOUT_REVISION_ATTRIBUTE);
+      // Earlier wrappers offer only a side rail and publish no revision.
+      if (layout === 'side') return revision ?? '';
+      return layout === 'top' && revision ? revision : null;
+    },
     observeAvailability: changed => {
       if (!root || typeof MutationObserver === 'undefined') return () => {};
       const observer = new MutationObserver(changed);
-      observer.observe(root, { attributes: true, attributeFilter: ['data-native-navigation-layout'] });
+      observer.observe(root, { attributes: true, attributeFilter: [NATIVE_LAYOUT_ATTRIBUTE, NATIVE_LAYOUT_REVISION_ATTRIBUTE] });
       return () => observer.disconnect();
     },
     send: message => capability.send(message), subscribe: receive => capability.subscribe(receive),

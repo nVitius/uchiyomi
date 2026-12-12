@@ -48,14 +48,14 @@ test('browser and older hosts cannot activate the native rail through a DOM hint
   }
 });
 
-test('native layout accepts only the two bounded presentation values', () => {
+test('native layout accepts only supported presentation values', () => {
   const fixture = environment(supported, null);
   try {
     for (const value of ['', 'SIDE', ' side', 'vertical', '<script>', 'side bottom']) {
       fixture.root.setAttribute(NATIVE_LAYOUT_ATTRIBUTE, value);
       assert.equal(nativeNavigationLayout(), null, value);
     }
-    for (const value of ['side', 'bottom'] as const) {
+    for (const value of ['side', 'bottom', 'top'] as const) {
       fixture.root.setAttribute(NATIVE_LAYOUT_ATTRIBUTE, value);
       assert.equal(nativeNavigationLayout(), value);
     }
@@ -72,17 +72,19 @@ test('fold presentation changes update one derived layout and cleanup retires pe
     const observer = fixture.observers[0];
     assert.equal(observer.target, fixture.root);
     assert.deepEqual(observer.options, { attributes: true, attributeFilter: [NATIVE_LAYOUT_ATTRIBUTE] });
+    fixture.root.setAttribute(NATIVE_LAYOUT_ATTRIBUTE, 'top'); observer.callback();
+    assert.equal(fixture.attributes.has(NATIVE_SIDEBAR_ATTRIBUTE), false);
     fixture.root.setAttribute(NATIVE_LAYOUT_ATTRIBUTE, 'bottom'); observer.callback();
     assert.equal(fixture.attributes.has(NATIVE_SIDEBAR_ATTRIBUTE), false);
     fixture.root.removeAttribute(NATIVE_LAYOUT_ATTRIBUTE); observer.callback();
     fixture.root.setAttribute(NATIVE_LAYOUT_ATTRIBUTE, 'side'); observer.callback();
     assert.equal(fixture.attributes.has(NATIVE_SIDEBAR_ATTRIBUTE), true);
-    assert.deepEqual(changes, ['side', 'bottom', null, 'side']);
+    assert.deepEqual(changes, ['side', 'top', 'bottom', null, 'side']);
     stop();
     assert.equal(observer.disconnected, true);
     assert.equal(fixture.attributes.has(NATIVE_SIDEBAR_ATTRIBUTE), false);
     observer.callback();
-    assert.deepEqual(changes, ['side', 'bottom', null, 'side']);
+    assert.deepEqual(changes, ['side', 'top', 'bottom', null, 'side']);
   } finally { fixture.restore(); }
 });
 
@@ -98,9 +100,10 @@ test('reader and anonymous presentations do not reserve a side-rail inset', () =
 });
 
 test('native side layout preserves the existing wide-viewport rail and normal phone fallback', () => {
-  for (const layout of [null, 'bottom', 'side'] as const) assert.equal(usesSideNavigation(true, layout), true);
+  for (const layout of [null, 'bottom', 'side', 'top'] as const) assert.equal(usesSideNavigation(true, layout), true);
   assert.equal(usesSideNavigation(false, null), false);
   assert.equal(usesSideNavigation(false, 'bottom'), false);
+  assert.equal(usesSideNavigation(false, 'top'), false, 'The phone web bar remains usable until native mounts its top toolbar');
   assert.equal(usesSideNavigation(false, 'side'), true);
 });
 
