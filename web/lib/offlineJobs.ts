@@ -127,6 +127,8 @@ function isInterruptedImport(error: unknown) {
   return error instanceof DOMException && ['UnknownError', 'AbortError', 'TransactionInactiveError'].includes(error.name);
 }
 
+function readerIsHidden() { return document.visibilityState === 'hidden'; }
+
 class Worker {
   readonly channel: BroadcastChannel | null;
   private running = false;
@@ -210,7 +212,7 @@ class Worker {
         const db = await database();
         const batch = await db.get('jobs', row.id);
         if (!this.active || !batch || batch.error || batch.ownerId !== this.owner) return;
-        if (document.visibilityState === 'hidden' && this.reconnectSince.has(row.id)) return;
+        if (readerIsHidden() && this.reconnectSince.has(row.id)) return;
         try {
           await this.advance(db, batch);
           this.reconnectSince.delete(row.id);
@@ -220,7 +222,7 @@ class Worker {
             const now = performance.now();
             const since = this.reconnectSince.get(row.id) ?? now;
             this.reconnectSince.set(row.id, since);
-            if (document.visibilityState === 'hidden' || now - since < 30_000) {
+            if (readerIsHidden() || now - since < 30_000) {
               this.update(row.id, { state: 'reconnecting', pagesDone: 0, pagesTotal: 0,
                 ...batchBytes(batch.chapters), bytesPerSecond: null });
               return;
@@ -336,14 +338,14 @@ class Worker {
             progress('preparing');
             // iOS continues transferring while the reader is suspended. Import the file
             // when WebKit can open a fresh transaction, using the same handle on every try.
-            if (document.visibilityState === 'hidden') continue;
+            if (readerIsHidden()) continue;
             const source = await stagedChapter(owner, c.bookId, batch.seriesId, c.handle);
             try {
               await downloadChapter(c.bookId, (p, n) => progress('preparing', p, n), owner, source, c.handle);
             } catch (error) {
               if (!isInterruptedImport(error)) throw error;
               if (!this.active) return;
-              if (document.visibilityState !== 'hidden') {
+              if (!readerIsHidden()) {
                 if ((c.importRetries ?? 0) >= 3) c.problem = 'import';
                 else c.importRetries = (c.importRetries ?? 0) + 1;
                 await save();
@@ -400,7 +402,7 @@ export function startOfflineWorker(owner: string, onFinished?: Finished) {
   publish(empty);
   const resume = () => {
     worker.wake();
-    if (worker.active && document.visibilityState !== 'hidden' && serverReachableHint())
+    if (worker.active && !readerIsHidden() && serverReachableHint())
       void flushOfflineDownloadReports(owner).catch(() => {});
   };
   const visibilityChanged = () => { worker.resetAfterVisibilityChange(); resume(); };
