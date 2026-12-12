@@ -483,11 +483,34 @@ try {
         && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length === 1,
       { timeout: 60000 });
       await shot('phone-offline-download-progress');
+      phase = 'collapsing the saved series';
+      const card = '[data-offline-series-list] [data-offline-series]';
+      const toggle = await page.waitForSelector(card + ' h2 button[aria-expanded="true"]');
+      const rows = await toggle.evaluate(el => el.getAttribute('aria-controls'));
+      const waitForDisclosure = expanded => page.waitForFunction((id, open) => {
+        const list = document.getElementById(id);
+        const button = list?.closest('[data-offline-series]')?.querySelector('h2 button');
+        return list && button?.getAttribute('aria-expanded') === String(open)
+          && (list.getClientRects().length > 0) === open;
+      }, {}, rows, expanded);
+      await tapVisible(toggle);
+      await waitForDisclosure(false);
       phase = 'saving the remaining chapters';
       releaseRest();
       await page.waitForFunction(() =>
         !document.querySelector('[data-offline-job]') && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length >= 2,
       { timeout: 60000 });
+      await waitForDisclosure(false);
+      phase = 'checking the collapsed series actions';
+      await tapVisible(await page.waitForSelector(card + ' button.btn-key-danger'));
+      await page.waitForSelector('[role="dialog"]', { visible: true });
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[role="dialog"]', { hidden: true });
+      await waitForDisclosure(false);
+      await toggle.focus();
+      await page.keyboard.press('Space');
+      await waitForDisclosure(true);
+      ok('saved series stays collapsed across new chapters and its delete dialog, then reopens with the keyboard');
       saved = await page.evaluate(() =>
         [...document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]')].map(a => a.getAttribute('href')));
       ok('saved chapters appeared on the open Offline page as the queue finished');
