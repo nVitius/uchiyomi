@@ -15,38 +15,71 @@ export function offlineFailureText(error: OfflineJob['error']): string {
 function phaseText(job: OfflineJob): string {
   switch (job.state) {
     case 'queued': return tr('Queued');
-    case 'preparing': return tr('Preparing download…');
+    case 'preparing': return tr('Saving…');
+    case 'saving':
     case 'transferring': return tr('Downloading now');
-    case 'saving': return tr('Saving…');
     case 'failed': return offlineFailureText(job.error);
   }
+}
+
+function transferSize(n: number): string {
+  return n === 0 ? '0 B' : bytes(n);
+}
+
+function ProgressTrack({ label, text, done, total, compact = false }: {
+  label: string; text: string; done: number; total: number | null; compact?: boolean;
+}) {
+  if (!total || done > total) return null;
+  return (
+    <div className={`${compact ? 'mt-1 h-1' : 'h-1.5'} overflow-hidden rounded-full bg-ink-800`}
+      role="progressbar" aria-label={label} aria-valuetext={text} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+      <div className="h-full rounded-full bg-accent" style={{ width: `${100 * done / total}%` }} />
+    </div>
+  );
 }
 
 export function OfflineJobProgress({ job, onRetry, onDismiss }: {
   job: OfflineJob; onRetry?: () => void; onDismiss?: () => void;
 }) {
-  const chapters = offlineSavedCount(job.saved, job.bookIds.length);
-  const pages = (job.state === 'saving' || job.state === 'preparing') && job.pagesTotal > 0;
-  const transfer = job.state === 'transferring';
-  const total = pages ? job.pagesTotal : transfer ? job.totalBytes : null;
-  const done = pages ? job.pagesDone : job.received;
-  const hasTotal = total != null && total > 0 && done <= total;
-  let detail = '';
-  if (pages) detail = tr('{done}/{total} pages', { done: job.pagesDone, total: job.pagesTotal });
-  if (transfer && hasTotal) detail = tr('{done} of {total}', { done: bytes(job.received), total: bytes(total) });
-  else if (transfer && job.received > 0) detail = bytes(job.received);
+  const count = job.bookIds.length;
+  const chapters = offlineSavedCount(job.saved, count);
+  const showPages = (job.state === 'saving' || job.state === 'preparing') && job.pagesTotal > 0;
+  const pages = tr('{done}/{total} pages', { done: job.pagesDone, total: job.pagesTotal });
+  const received = transferSize(job.received);
+  const downloaded = job.totalBytes == null ? received : tr('{done} of {total}', { done: received, total: transferSize(job.totalBytes) });
 
   return (
-    <article data-offline-job={job.id} className="card space-y-2 p-3">
-      <h3 className="break-words font-display text-base font-semibold leading-tight text-fog-100">{job.seriesTitle}</h3>
-      <p className="text-sm text-fog-300" role="status">{phaseText(job)}</p>
-      <p className="text-xs tabular-nums text-fog-400">{chapters}{detail && <> · {detail}</>}</p>
-      {hasTotal && (
-        <div className="h-1 overflow-hidden rounded-full bg-ink-800" role="progressbar"
-          aria-label={job.seriesTitle} aria-valuetext={detail} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
-          <div className="h-full rounded-full bg-accent" style={{ width: `${100 * done / total}%` }} />
+    <article data-offline-job={job.id} aria-label={job.seriesTitle} className="card space-y-3 p-3">
+      <div className="space-y-1">
+        <h3 className="break-words font-display text-base font-semibold leading-tight text-fog-100">{job.seriesTitle}</h3>
+        <p className="text-sm text-fog-300" role="status">{phaseText(job)}</p>
+      </div>
+      <div className="space-y-1.5">
+        <p className="text-sm tabular-nums text-fog-200">{chapters}</p>
+        <ProgressTrack label={tr('Chapters saved for {series}', { series: job.seriesTitle })}
+          text={chapters} done={job.saved} total={count} />
+      </div>
+      <dl className="flex flex-wrap gap-x-6 gap-y-2 text-xs">
+        <div className="min-w-20">
+          <dt className="text-fog-400">{tr('Downloaded')}</dt>
+          <dd className="tabular-nums text-fog-200">
+            {downloaded}
+            {job.state === 'transferring' && <ProgressTrack compact label={tr('Downloaded')}
+              text={downloaded} done={job.received} total={job.totalBytes} />}
+          </dd>
         </div>
-      )}
+        <div>
+          <dt className="text-fog-400">{tr('Download speed')}</dt>
+          <dd className="tabular-nums text-fog-200">{job.bytesPerSecond == null ? tr('Not available') : tr('{rate}/s', { rate: transferSize(job.bytesPerSecond) })}</dd>
+        </div>
+        {showPages && <div className="min-w-20">
+          <dt className="text-fog-400">{tr('Current chapter')}</dt>
+          <dd className="tabular-nums text-fog-200">
+            {pages}
+            <ProgressTrack compact label={tr('Current chapter')} text={pages} done={job.pagesDone} total={job.pagesTotal} />
+          </dd>
+        </div>}
+      </dl>
       {job.state === 'failed' && (onRetry || onDismiss) && (
         <div className="flex flex-wrap gap-2">
           {onRetry && <button type="button" className="btn-key" onClick={onRetry}>{tr('Retry remaining')}</button>}

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "de",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4855
+    "strings": 4860
   },
   "1 check found something": "1 Prüfung hat etwas gefunden",
   "1 member": "1 Mitglied",
@@ -4858,5 +4858,10 @@
   "Preparing download…": "Download wird vorbereitet…",
   "Free up space on this device and try again.": "Gib Speicherplatz auf diesem Gerät frei und versuche es erneut.",
   "The download could not be completed.": "Der Download konnte nicht abgeschlossen werden.",
-  "Retry remaining": "Verbleibende Kapitel erneut versuchen"
+  "Retry remaining": "Verbleibende Kapitel erneut versuchen",
+  "Chapters saved for {series}": "Gespeicherte Kapitel von {series}",
+  "Downloaded": "Heruntergeladen",
+  "Download speed": "Downloadgeschwindigkeit",
+  "{rate}/s": "{rate}/s",
+  "Current chapter": "Aktuelles Kapitel"
 }
