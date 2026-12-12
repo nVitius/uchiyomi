@@ -35,6 +35,45 @@ struct DownloadActivityTests {
         #expect(batch.snapshot.finished)
     }
 
+    @Test func daemonSamplesKeepKnownProgressAndIgnoreUnchangedCounters() {
+        var batch = DownloadActivityProgress()
+        let first = job()
+        batch.record(first)
+        func sample(_ bytes: Int64, expected: Int64) -> Bool {
+            batch.progress(first.attempt, received: bytes, expected: expected)
+        }
+        #expect(sample(25, expected: 100))
+        let original = batch.snapshot
+        #expect(!sample(0, expected: -1))
+        #expect(!sample(25, expected: 100))
+        #expect(batch.snapshot == original)
+        #expect(sample(50, expected: -1))
+        #expect(batch.snapshot.receivedBytes == 50 && batch.snapshot.expectedBytes == 100)
+    }
+
+    @Test func publishedByteProgressSurvivesProcessRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let item = job()
+        let queue = DispatchQueue(label: "activity-checkpoint-test")
+        actor Captures {
+            var last: DownloadActivityProgress.Snapshot?
+            func receive(_ state: DownloadActivityProgress.Snapshot?) { last = state }
+        }
+        let captured = Captures()
+        let sink: DownloadActivityReporter.Sink = { state, _ in await captured.receive(state) }
+        let prior = DownloadActivityReporter(root: root, jobs: [item], queue: queue, sink: sink)
+        prior.progress(taskKey: item.taskKey, received: 500, expected: 1200)
+        prior.flush()
+        await prior.delivery?.value
+        let published = try #require(await captured.last)
+        #expect(published.receivedBytes == 500 && published.expectedBytes == 1200)
+        let restored = DownloadActivityReporter(root: root, jobs: [item], queue: queue, sink: sink)
+        await restored.delivery?.value
+        #expect(await captured.last == published)
+    }
+
     @Test func reconnectReconcilesMissingTasksAndProfileRemoval() {
         var batch = DownloadActivityProgress()
         let removed = job(), kept = job()
