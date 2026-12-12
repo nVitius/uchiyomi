@@ -7,13 +7,26 @@ export const supportsBackgroundDownloads = () => typeof window !== 'undefined' &
 
 export type TransferStatus = { state: 'queued' | 'transferring' | 'ready' | 'failed'; received: number; total: number | null };
 
+// WebKit can lose a loopback connection during suspension, including halfway through
+// reading its body. The iOS transfer and staged file outlive that connection.
+export class DeviceDownloaderUnavailable extends Error {}
+
+async function deviceIO<T>(operation: Promise<T>): Promise<T> {
+  try { return await operation; }
+  catch (error) {
+    if (error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError'))
+      throw new DeviceDownloaderUnavailable('Lost connection to the on-device downloader', { cause: error });
+    throw error;
+  }
+}
+
 /** The gateway authenticates these local requests with its own cookie. */
 async function localTransfer(owner: string, id: string, suffix = '', init?: RequestInit) {
   if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
-  const response = await fetch('/__uchiyomi/offline-transfer/' + encodeURIComponent(id) + suffix, {
+  const response = await deviceIO(fetch('/__uchiyomi/offline-transfer/' + encodeURIComponent(id) + suffix, {
     ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers: { 'X-Uchiyomi-Owner': owner, ...(init?.body ? { 'Content-Type': 'application/json' } : {}) },
-  });
+  }));
   if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
   return response;
 }
@@ -22,7 +35,7 @@ export async function inspectTransfer(owner: string, id: string): Promise<Transf
   const response = await localTransfer(owner, id);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Cannot read the background transfer');
-  return response.json();
+  return deviceIO(response.json());
 }
 
 export async function submitTransfer(owner: string, bookId: string, id: string) {
@@ -98,6 +111,6 @@ export function stagedChapter(owner: string, bookId: string, seriesId: string, i
   return openChapterBundle(owner, bookId, seriesId, async offset => {
     const response = await localTransfer(owner, id, '/data?offset=' + offset);
     if (!response.ok) throw new Error('Cannot read the staged chapter');
-    return response.arrayBuffer();
+    return deviceIO(response.arrayBuffer());
   });
 }

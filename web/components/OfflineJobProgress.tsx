@@ -8,12 +8,14 @@ export function offlineSavedCount(saved: number, total: number): string {
 
 export function offlineFailureText(error: OfflineJob['error']): string {
   if (error === 'storage') return tr('Free up space on this device and try again.');
+  if (error === 'device') return tr('Could not reconnect to the downloader on this device. Try again.');
   if (error === 'network') return tr('The connection to the server failed. Check your connection and try again.');
   return tr('The download could not be completed.');
 }
 
 function phaseText(job: OfflineJob): string {
   switch (job.state) {
+    case 'reconnecting': return tr('Reconnecting to the downloader on this device…');
     case 'queued': return tr('Queued');
     case 'preparing': return tr('Saving…');
     case 'saving':
