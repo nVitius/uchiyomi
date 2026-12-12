@@ -2,7 +2,7 @@
   "_meta": {
     "language": "fr",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4860
+    "strings": 4862
   },
   "1 check found something": "1 vérification a trouvé quelque chose",
   "1 member": "1 membre",
@@ -4863,5 +4863,7 @@
   "Downloaded": "Données téléchargées",
   "Download speed": "Vitesse de téléchargement",
   "{rate}/s": "{rate}/s",
-  "Current chapter": "Chapitre en cours"
+  "Current chapter": "Chapitre en cours",
+  "Reconnecting to the downloader on this device…": "Reconnexion au gestionnaire de téléchargements de cet appareil…",
+  "Could not reconnect to the downloader on this device. Try again.": "Impossible de se reconnecter au gestionnaire de téléchargements de cet appareil. Réessayez."
 }
