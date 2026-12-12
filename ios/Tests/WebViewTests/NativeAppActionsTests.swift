@@ -26,9 +26,10 @@ final class NativeAppActionsTests: XCTestCase {
             actions.append(action)
             expectedAction?.fulfill()
         }
-        let web = try await NativeWebView.make(profile: profile, policy: gateway.policy, appActions: bridge)
-        defer { bridge.retire(); web.stopLoading(); client.cancel(); try? FileManager.default.removeItem(at: root) }
-        bridge.setNavigationLayout(.side)
+        let navigation = NativeNavigationBridge(origin: profile.localOrigin) { _ in }
+        let web = try await NativeWebView.make(profile: profile, policy: gateway.policy, appActions: bridge, navigation: navigation)
+        defer { bridge.retire(); navigation.retire(); web.stopLoading(); client.cancel(); try? FileManager.default.removeItem(at: root) }
+        navigation.setLayout(.side)
         for (index, mode) in ["current", "retired", "current"].enumerated() {
             let step = "navigation \(index + 1) (\(mode))"
             let before: [NativeAppAction] = index == 0 ? [] : [.controlsReady]
@@ -38,6 +39,7 @@ final class NativeAppActionsTests: XCTestCase {
             let gate = AppControlsLoadGate {
                 XCTAssertEqual(actions, before, "\(step) acknowledged before didFinish")
                 bridge.documentDidFinish()
+                navigation.documentDidFinish()
             }
             web.navigationDelegate = gate
             web.configuration.userContentController.add(gate, name: "fixtureLoading")
