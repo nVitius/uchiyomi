@@ -8,6 +8,7 @@ export function offlineSavedCount(saved: number, total: number): string {
 
 export function offlineFailureText(error: OfflineJob['error']): string {
   if (error === 'storage') return tr('Free up space on this device and try again.');
+  if (error === 'import') return tr('Couldn’t save the chapter for offline reading. Retry to use the copy already on this device.');
   if (error === 'device') return tr('Could not reconnect to the downloader on this device. Try again.');
   if (error === 'network') return tr('The connection to the server failed. Check your connection and try again.');
   return tr('The download could not be completed.');

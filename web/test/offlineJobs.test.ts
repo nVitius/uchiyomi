@@ -302,8 +302,97 @@ test('a wrapper connected to a server without transfer tickets downloads in the 
   assert.equal(await (await getPageBlob('old-server', 1, reader))?.text(), 'foreground');
 });
 
+test('Retry remaining salvages a ready chapter marked as a generic transfer failure by an earlier reader', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+  const book = 'prior-device-failure', file = await bundle(book);
+  await queueOfflineChapters(reader, series, 'Series', [book]);
+  const [job] = await batches();
+  const db = await openDB('uchiyomi-offline-jobs');
+  try {
+    const row = await db.get('jobs', job.id);
+    row.chapters[0].submitted = true;
+    row.chapters[0].problem = 'transfer';
+    row.error = 'network';
+    await db.put('jobs', row);
+  } finally { db.close(); }
+  let releases = 0;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/downloads') return Response.json({});
+    assert.ok(url.pathname.startsWith('/__uchiyomi/offline-transfer/'), 'must use the existing file');
+    if (init?.method === 'DELETE') {
+      assert.ok(await getOfflineChapter(book, reader), 'release the good file only after import');
+      releases++; return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith('/data')) return new Response(Uint8Array.from(file.subarray(Number(url.searchParams.get('offset')))));
+    return Response.json({ state: 'ready', received: file.length, total: file.length });
+  });
+  const stop = startOfflineWorker(reader);
+  t.after(stop);
+  await retryOfflineJob(reader, job.id);
+  await t.waitFor(async () => assert.equal((await batches()).length, 0));
+  assert.equal(await (await getPageBlob(book, 1, reader))?.text(), 'page');
+  assert.equal(releases, 1);
+});
+
 test('after a quota error a ready native file can be retried offline without issuing a new ticket', t => retryStaged(t, 'quota'));
 test('retry removes a corrupt ready file and requests a fresh transfer before publishing the chapter', t => retryStaged(t, 'corrupt'));
+
+for (const persistent of [false, true]) {
+  test(persistent ? 'repeated local import failures keep the file for Retry remaining' :
+    'a WebKit transaction interruption replays the staged chapter without another transfer', async t => {
+    browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+    const book = 'webkit-import-' + persistent, file = await bundle(book);
+    let accepted = false, grants = 0, releases = 0, failures = 0;
+    let failing = true;
+    const put = IDBObjectStore.prototype.put;
+    t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
+      if (failing && this.name === 'pages' && String(args[1]).includes(':pending:')) {
+        failures++;
+        if (!persistent && failures === 2) failing = false;
+        throw failures === 1 ? new DOMException('Attempt to delete range from database without an in-progress transaction', 'UnknownError')
+          : new DOMException('AbortError', 'AbortError');
+      }
+      return put.apply(this, args);
+    });
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/downloads') return Response.json({});
+      if (url.pathname.startsWith('/api/books/')) {
+        grants++;
+        return Response.json({ path: '/api/offline-transfer', grant: 'test'.repeat(16) });
+      }
+      if (init?.method === 'POST') {
+        accepted = true; browserValue(navigator, 'onLine', false);
+        return new Response(null, { status: 201 });
+      }
+      if (!accepted) return new Response(null, { status: 404 });
+      if (init?.method === 'DELETE') {
+        assert.ok(await getOfflineChapter(book, reader));
+        releases++;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname.endsWith('/data')) return new Response(Uint8Array.from(file.subarray(Number(url.searchParams.get('offset')))));
+      return Response.json({ state: 'ready', received: file.length, total: file.length });
+    });
+    await queueOfflineChapters(reader, series, 'Series', [book]);
+    const stop = startOfflineWorker(reader);
+    t.after(stop);
+    if (persistent) {
+      await t.waitFor(async () => assert.equal((await batches())[0]?.error, 'import'), { timeout: 12_000 });
+      assert.equal(releases, 0);
+      assert.equal(await getOfflineChapter(book, reader), undefined);
+      failing = false;
+      const [job] = await batches();
+      await retryOfflineJob(reader, job.id);
+    }
+    await t.waitFor(async () => assert.equal((await batches()).length, 0), { timeout: 8_000 });
+    assert.equal(await (await getPageBlob(book, 1, reader))?.text(), 'page');
+    assert.equal(grants, 1);
+    assert.equal(releases, 1);
+    assert.equal(failures, persistent ? 4 : 2);
+  });
+}
 
 async function bundle(book: string): Promise<Buffer> {
   const info = await manifest(book).json();
@@ -388,7 +477,9 @@ test('a later ready chapter becomes readable while the first is transferring and
     const handle = url.pathname.split('/')[3];
     assert.ok(url.pathname.startsWith('/__uchiyomi/offline-transfer/'));
     if (init?.method === 'POST') {
-      handles.set(handle, JSON.parse(String(init.body)).bookId);
+      const book = JSON.parse(String(init.body)).bookId;
+      if (book === first && firstState === 'failed') firstState = 'ready';
+      handles.set(handle, book);
       return new Response(null, { status: 201 });
     }
     if (init?.method === 'DELETE') {
@@ -416,7 +507,6 @@ test('a later ready chapter becomes readable while the first is transferring and
   const [job] = await batches();
   assert.equal(job.chapters.find(c => c.bookId === second)?.received, files.get(second)!.length,
     'saving the pages locally must not count the chapter package twice');
-  firstState = 'ready';
   await retryOfflineJob(reader, job.id);
   await t.waitFor(async () => assert.equal((await batches()).length, 0), { timeout: 5000 });
   assert.equal(grants.filter(book => book === second).length, 1);
