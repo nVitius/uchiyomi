@@ -4,6 +4,7 @@ import { ApiError, getCurrentUser } from './api';
 import { serverReachableHint } from './desktop';
 import { clearOfflineAttempt, downloadChapter, flushOfflineDownloadReports, invalidateDownloadedSeries, isDownloaded } from './downloads';
 import { inspectTransfer, releaseTransfer, stagedChapter, submitTransfer, supportsBackgroundDownloads } from './offlineTransfer';
+import { batchBytes, type ChapterBytes, DownloadRates } from './offlineDownloadProgress';
 
 export type OfflineFailure = 'storage' | 'network' | 'transfer';
 type Finished = (result: { id: string; saved: number; total: number; error: OfflineFailure | null }) => void;
@@ -11,9 +12,9 @@ type State = 'queued' | 'saving' | 'transferring' | 'preparing' | 'failed';
 export interface OfflineJob {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; bookIds: string[];
   saved: number; state: State; pagesDone: number; pagesTotal: number;
-  received: number; totalBytes: number | null; error: OfflineFailure | null;
+  received: number; totalBytes: number | null; bytesPerSecond: number | null; error: OfflineFailure | null;
 }
-interface Chapter { bookId: string; handle: string; saved: boolean; submitted: boolean; problem?: OfflineFailure }
+interface Chapter extends ChapterBytes { bookId: string; handle: string; submitted: boolean; problem?: OfflineFailure }
 interface Batch {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; chapters: Chapter[];
   error: OfflineFailure | null; foreground: boolean;
@@ -43,12 +44,13 @@ function publish(jobs: OfflineJob[]) {
   view = jobs;
   listeners.forEach(fn => fn());
 }
-type Detail = Pick<OfflineJob, 'state' | 'pagesDone' | 'pagesTotal' | 'received' | 'totalBytes'>;
-const initial: Detail = { state: 'queued', pagesDone: 0, pagesTotal: 0, received: 0, totalBytes: null };
-function summary(batch: Batch, detail: Detail = initial): OfflineJob {
+type Detail = Pick<OfflineJob, 'state' | 'pagesDone' | 'pagesTotal' | 'received' | 'totalBytes' | 'bytesPerSecond'>;
+function summary(batch: Batch, detail?: Detail): OfflineJob {
   return { id: batch.id, ownerId: batch.ownerId, seriesId: batch.seriesId, seriesTitle: batch.seriesTitle,
     bookIds: batch.chapters.map(c => c.bookId), saved: batch.chapters.filter(c => c.saved).length,
-    ...detail, state: batch.error ? 'failed' : detail.state, error: batch.error };
+    pagesDone: 0, pagesTotal: 0, ...batchBytes(batch.chapters), ...detail,
+    bytesPerSecond: batch.error ? null : detail?.bytesPerSecond ?? null,
+    state: batch.error ? 'failed' : detail?.state ?? 'queued', error: batch.error };
 }
 
 export async function queueOfflineChapters(ownerId: string, seriesId: string, seriesTitle: string, bookIds: string[]) {
@@ -77,11 +79,15 @@ async function editFailed(ownerId: string, jobId: string, dismiss: boolean) {
     requireOwner(ownerId);
     for (const chapter of row.chapters.filter(c => !c.saved)) {
       await clearOfflineAttempt(chapter.bookId, ownerId, chapter.handle);
-      if (!chapter.submitted) continue;
       // Preserve healthy files and outstanding transfers on retry. Corrupt files need a new copy.
-      const status = dismiss ? null : await inspectTransfer(ownerId, chapter.handle);
+      const status = chapter.submitted && !dismiss ? await inspectTransfer(ownerId, chapter.handle) : null;
       const keep = status && status.state !== 'failed' && chapter.problem !== 'transfer';
-      if (!keep) { await releaseTransfer(ownerId, chapter.handle); chapter.submitted = false; }
+      if (!keep) {
+        if (chapter.submitted) await releaseTransfer(ownerId, chapter.handle);
+        chapter.submitted = false;
+        delete chapter.received;
+        delete chapter.expected;
+      }
     }
     requireOwner(ownerId);
     if (dismiss) await db.delete('jobs', jobId);
@@ -113,21 +119,31 @@ class Worker {
   private running = false;
   private again = false;
   private timer?: ReturnType<typeof setTimeout>;
+  private foregroundRateTimer?: ReturnType<typeof setInterval>;
   private build = 0;
   private details = new Map<string, Detail>();
   private pollFrom = new Map<string, number>();
+  private rates = new Map<string, DownloadRates>();
   constructor(readonly owner: string, private readonly onFinished?: Finished) {
     this.channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('uchiyomi-offline-jobs');
     if (this.channel) this.channel.onmessage = event => {
       if (event.data?.owner !== owner) return;
       if (event.data.chaptersChanged) invalidateDownloadedSeries();
       if (event.data.detail && event.data.id) {
+        // A tab on the previous reader still broadcasts single-chapter byte counts.
+        if (!Object.hasOwn(event.data.detail, 'bytesPerSecond')) return;
         this.update(event.data.id, event.data.detail, false);
       } else this.changed(false);
     };
   }
   get active() { return current === this && isOwner(this.owner); }
-  stop() { clearTimeout(this.timer); this.channel?.close(); }
+  stop() { clearTimeout(this.timer); clearInterval(this.foregroundRateTimer); this.channel?.close(); }
+  resetRates() {
+    for (const rates of this.rates.values()) rates.reset();
+    for (const [id, detail] of this.details) {
+      if (detail.bytesPerSecond != null) this.update(id, { ...detail, bytesPerSecond: null }, false);
+    }
+  }
   private finished(batch: Batch) {
     if (this.active) this.onFinished?.({ id: batch.id, saved: batch.chapters.filter(c => c.saved).length,
       total: batch.chapters.length, error: batch.error });
@@ -152,6 +168,7 @@ class Worker {
       const ids = new Set(rows.map(r => r.id));
       for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id);
       for (const id of this.pollFrom.keys()) if (!ids.has(id)) this.pollFrom.delete(id);
+      for (const id of this.rates.keys()) if (!ids.has(id)) this.rates.delete(id);
       publish(rows.map(r => summary(r, this.details.get(r.id))));
     }
     return rows;
@@ -188,8 +205,34 @@ class Worker {
     }
   }
 
+  private async downloadForeground(id: string, chapter: Chapter, rates: DownloadRates, onPages: (done: number, total: number) => void) {
+    // The main polling loop waits for this download. Keep its rate current even when a page
+    // receives nothing for a while, when there are no chunk events to refresh the display.
+    const timer = this.foregroundRateTimer = setInterval(() => {
+      const detail = this.details.get(id);
+      if (!this.active || !detail?.pagesTotal) return;
+      const now = performance.now();
+      rates.observe(chapter.handle, chapter.received ?? 0, now);
+      const bytesPerSecond = rates.recent(now);
+      if (detail.bytesPerSecond !== bytesPerSecond) this.update(id, { ...detail, bytesPerSecond });
+    }, 1000);
+    try {
+      await downloadChapter(chapter.bookId, (p, n, received) => {
+        chapter.received = received;
+        rates.observe(chapter.handle, received, performance.now());
+        onPages(p, n);
+      }, this.owner, undefined, chapter.handle);
+    } finally { clearInterval(timer); this.foregroundRateTimer = undefined; }
+  }
+
   private async advance(db: IDBPDatabase<JobsDB>, batch: Batch) {
     const owner = this.owner;
+    const rates = this.rates.get(batch.id) ?? new DownloadRates();
+    this.rates.set(batch.id, rates);
+    const progress = (state: State, pagesDone = 0, pagesTotal = 0) => this.update(batch.id, {
+      state, pagesDone, pagesTotal, ...batchBytes(batch.chapters),
+      bytesPerSecond: state === 'preparing' ? null : rates.recent(performance.now()),
+    });
     const save = async (chaptersChanged = false) => {
       await db.put('jobs', batch);
       if (this.active) { await this.refresh(); this.channel?.postMessage({ owner, chaptersChanged }); }
@@ -200,8 +243,11 @@ class Worker {
       for (let i = 0; i < waiting.length && !batch.foreground; i += 4) {
         if (!this.active) return;
         const outcomes = await Promise.allSettled(waiting.slice(i, i + 4).map(async c => {
-          if (await isDownloaded(c.bookId, owner)) { c.saved = true; return; }
-          if (!await inspectTransfer(owner, c.handle)) await submitTransfer(owner, c.bookId, c.handle);
+          if (await isDownloaded(c.bookId, owner)) { c.saved = true; c.received = 0; return; }
+          if (!await inspectTransfer(owner, c.handle)) {
+            await submitTransfer(owner, c.bookId, c.handle);
+            rates.observe(c.handle, 0, performance.now());
+          }
           c.submitted = true;
         }));
         const rejected = outcomes.find(r => r.status === 'rejected');
@@ -227,39 +273,57 @@ class Worker {
       checking = [...outstanding.slice(start), ...outstanding.slice(0, start)].slice(0, 16);
       this.pollFrom.set(batch.id, start + checking.length);
     }
-    const progress = (state: State, pagesDone = 0, pagesTotal = 0, received = 0, totalBytes: number | null = null) =>
-      this.update(batch.id, { state, pagesDone, pagesTotal, received, totalBytes });
-    let pending: { received: number; total: number | null } | undefined;
+    let pending = false;
+    let bytesChanged = false;
     for (const c of checking) {
       if (!this.active) return;
       try {
         if (!await isDownloaded(c.bookId, owner)) {
           if (batch.foreground) {
             progress('saving');
-            await downloadChapter(c.bookId, (p, n) => progress('saving', p, n), owner, undefined, c.handle);
+            await this.downloadForeground(batch.id, c, rates, (p, n) => progress('saving', p, n));
           } else {
             const status = await inspectTransfer(owner, c.handle);
             if (!status || status.state === 'failed') throw new Error('Background transfer interrupted');
-            if (status.state !== 'ready') { pending ??= status; continue; }
+            const received = Math.max(c.received ?? 0, status.received);
+            const expected = status.total ?? c.expected;
+            if (received !== c.received || expected !== c.expected) bytesChanged = true;
+            c.received = received;
+            c.expected = expected;
+            rates.observe(c.handle, status.received, performance.now());
+            if (status.state !== 'ready') {
+              pending = true;
+              continue;
+            }
+            rates.finish(c.handle);
             progress('preparing');
             const source = await stagedChapter(owner, c.bookId, batch.seriesId, c.handle);
             await downloadChapter(c.bookId, (p, n) => progress('preparing', p, n), owner, source, c.handle);
           }
         }
         if (!this.active) return;
+        rates.finish(c.handle);
         // The committed chapter makes replay after a crash idempotent.
         if (c.submitted) { await releaseTransfer(owner, c.handle); c.submitted = false; }
         c.saved = true;
+        c.received ??= 0;
         await save(true);
+        bytesChanged = false;
       } catch (error) {
+        rates.finish(c.handle);
         if (!this.active) return;
         const reason = classify(error);
         if (batch.foreground || reason === 'storage') throw error;
         c.problem = reason;
         await save();
+        bytesChanged = false;
       }
     }
-    if (pending) progress('transferring', 0, 0, pending.received, pending.total);
+    if (pending) {
+      progress('transferring');
+      // Checkpoint one poll at a time, retaining completed and unsampled transfers across tabs or relaunch.
+      if (bytesChanged) await db.put('jobs', batch);
+    }
     if (batch.chapters.some(c => !c.saved && !c.problem)) return;
     const failed = batch.chapters.find(c => c.problem);
     if (failed?.problem) { batch.error = failed.problem; await save(); this.finished(batch); }
@@ -281,12 +345,13 @@ export function startOfflineWorker(owner: string, onFinished?: Finished) {
     if (worker.active && document.visibilityState !== 'hidden' && serverReachableHint())
       void flushOfflineDownloadReports(owner).catch(() => {});
   };
+  const visibilityChanged = () => { worker.resetRates(); resume(); };
   resume();
   window.addEventListener('online', resume);
-  document.addEventListener('visibilitychange', resume);
+  document.addEventListener('visibilitychange', visibilityChanged);
   return () => {
     window.removeEventListener('online', resume);
-    document.removeEventListener('visibilitychange', resume);
+    document.removeEventListener('visibilitychange', visibilityChanged);
     worker.stop();
     if (current === worker) { current = undefined; publish(empty); }
   };

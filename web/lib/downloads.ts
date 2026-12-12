@@ -310,7 +310,8 @@ export async function getPageBlob(bookId: string, n: number,expectedOwnerId?:str
   } catch { return undefined; }
 }
 
-type PageProgress = (done: number, total: number) => void;
+// received counts payload bytes across this chapter. Pages count only after their local write finishes.
+type PageProgress = (done: number, total: number, received: number) => void;
 export interface StagedChapter {
   manifest: DownloadManifest;
   readPage: () => Promise<Blob>;
@@ -376,7 +377,7 @@ export async function downloadChapter(
   let active = activeDownloads.get(key);
   if (!active) {
     const listeners = new Set<PageProgress>();
-    const pending = saveChapter(bookId, actor, (done, total) => listeners.forEach(fn => fn(done, total)), staged, attemptId)
+    const pending = saveChapter(bookId, actor, (done, total, received) => listeners.forEach(fn => fn(done, total, received)), staged, attemptId)
       .finally(() => activeDownloads.delete(key));
     active = { pending, listeners, attemptId };
     activeDownloads.set(key, active);
@@ -405,18 +406,23 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
 
   assertActor(actor);
   let done = 0;
+  let received = 0;
   const staged = (number: number) => prefix + number;
   // If the account changes, cleanup may still discard the partial bytes this exact attempt wrote for its owner.
   const cleanup = () => d.delete('pages', range).catch(() => {});
   try {
+    onProgress(0, manifest.pages.length, 0);
     for (const p of manifest.pages) {
       assertActor(actor);
-      const blob = source ? await source.readPage() : await (await apiResponse(p.url, { expectedOwnerId: actor })).blob();
+      const blob = source ? await source.readPage() : await readNetworkPage(p.url, actor, size => {
+        onProgress(done, manifest.pages.length, received + size);
+      });
       assertActor(actor);
       await d.put('pages', blob, staged(p.number));
       done++;
       assertActor(actor);
-      onProgress(done, manifest.pages.length);
+      received += blob.size;
+      onProgress(done, manifest.pages.length, received);
     }
   } catch (e) {
     // Take the half-download with us. The `chapters` record below is the ONLY index of what is stored, and it
@@ -471,6 +477,26 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
   else void sendDownloadReport(meta);
   assertActor(actor);
   return meta;
+}
+
+async function readNetworkPage(url: string, owner: string, onBytes: (received: number) => void) {
+  const response = await apiResponse(url, { expectedOwnerId: owner });
+  if (!response.body || typeof TransformStream === 'undefined') return response.blob();
+  let received = 0;
+  let lastUpdate = performance.now();
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      assertActor(owner);
+      received += chunk.byteLength;
+      const now = performance.now();
+      if (now - lastUpdate >= 250) {
+        onBytes(received);
+        lastUpdate = now;
+      }
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { headers: response.headers }).blob();
 }
 
 export async function deleteDownload(bookId: string,expectedOwnerId?:string|null): Promise<void> {
