@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { getCurrentUser } from '@/lib/api';
 import { dismissOfflineJob, retryOfflineJob, useOfflineJobs } from '@/lib/offlineJobs';
 import { OfflineJobProgress } from '@/components/OfflineJobProgress';
+import { OfflineStorageMeter } from '@/components/OfflineStorageMeter';
 import { listDownloadsWithSizes, deleteDownload, deleteSeriesDownloads, clearAllDownloads, storageEstimate, OfflineChapter } from '@/lib/downloads';
 import { OfflineCover } from '@/components/OfflineCover';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -20,11 +21,11 @@ import { canDownload, useAuth } from '@/lib/auth';
 import { downloadsHref } from '@/lib/libraryView';
 
 function hasSize(chapter: OfflineChapter): boolean {
-  return chapter.sizeMeasured === true || chapter.totalBytes > 0;
+  return chapter.sizeMeasured === true;
 }
 
 function savedSize(chapters: OfflineChapter[]): number | null {
-  if (!chapters.length || !chapters.every(hasSize)) return null;
+  if (!chapters.every(hasSize)) return null;
   return chapters.reduce((total, chapter) => total + chapter.totalBytes, 0);
 }
 
@@ -72,13 +73,16 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
     setOnline(serverReachableHint());
     const on = () => setOnline(true);
     const off = () => setOnline(false);
+    const onVisibilityChange = () => { if (document.visibilityState === 'visible') refresh(); };
     window.addEventListener('online', on);
     window.addEventListener('offline', off);
     window.addEventListener('uchiyomi-offline-chapters-changed', refresh);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('online', on);
       window.removeEventListener('offline', off);
       window.removeEventListener('uchiyomi-offline-chapters-changed', refresh);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
@@ -159,21 +163,14 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
         </div>
         <div className="mt-1 flex items-center gap-2 text-xs text-fog-500">
           <span>{items.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: items.length })}
-            {totalBytes != null && <> · {bytes(totalBytes)}</>}</span>
+            {items.length > 0 && totalBytes != null && <> · {bytes(totalBytes)}</>}</span>
           {!online && <span className="inline-flex items-center gap-1 text-accent"><IcWifiOff width={13} height={13} /> {tr('offline')}</span>}
           {items.length > 0 && (
             <button onClick={() => setAsking({ kind: 'all' })} className="btn-key btn-key-danger ms-auto">
               <IcTrash width={13} height={13} />{tr('Delete all')}</button>
           )}
         </div>
-        {usage.quota > 0 && (
-          <div className="mt-3">
-            <div className="h-1.5 overflow-hidden rounded-[2px] bg-ink-700">
-              <div className="h-full bg-accent" style={{ width: `${Math.min(100, (usage.usage / usage.quota) * 100)}%` }} />
-            </div>
-            <p className="mt-1 text-[11px] text-fog-500">{tr('{used} of {total} device storage used', { used: bytes(usage.usage), total: bytes(usage.quota) })}</p>
-          </div>
-        )}
+        {loaded && <OfflineStorageMeter savedBytes={totalBytes} estimate={usage} />}
       </header>
 
       {/* This page is this device's copies, and only them (v0.49.0). What the server fetches moved to Library ->

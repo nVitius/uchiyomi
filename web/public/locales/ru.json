@@ -2555,7 +2555,7 @@
   "Syncing…": "Синхронизация…",
   "Sync now": "Синхронизировать",
   "offline": "нет соединения",
-  "{used} of {total} device storage used": "Занято {used} из {total} памяти устройства",
+  "Up to {size} more within this site’s estimated storage limit": "Ещё до {size} в пределах расчётного лимита хранилища этого сайта",
   "Delete all of {title}": "Удалить всё из «{title}»",
   "1 page": "1 страница",
   "This PC": "Этот компьютер",

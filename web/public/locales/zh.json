@@ -2555,7 +2555,7 @@
   "Syncing…": "正在同步…",
   "Sync now": "立即同步",
   "offline": "离线",
-  "{used} of {total} device storage used": "已用设备存储 {used} / {total}",
+  "Up to {size} more within this site’s estimated storage limit": "在此网站的预计存储限额内，最多还可存储 {size}",
   "Delete all of {title}": "删除 {title} 的全部内容",
   "1 page": "1 页",
   "This PC": "此电脑",
