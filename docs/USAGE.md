@@ -4123,6 +4123,13 @@ with **Keep favorites offline** on (**Profile → Settings → This device**), y
 auto-download while you're online. A cover with a
 small ⌁ badge has something saved on this device.
 
+On **Offline**, tap a series title to see its saved chapters in your preferred order. Each series starts
+collapsed. Use **Continue** to resume your latest unfinished chapter or **Next** to open the next saved
+chapter. Each row shows the saved page or **Finished** where available.
+
+Chapter sizes count saved images. Earlier downloads may take a moment to measure. The storage bar
+estimates how much more this site can store. Your device may have a different amount of free space.
+
 A partial chapter is saved offline with the same page positions as the server copy. Its placeholder page
 and retry caption remain visible offline, so a missing page is never mistaken for a shorter,
 complete chapter; syncing again after the server heals it replaces the placeholder.
