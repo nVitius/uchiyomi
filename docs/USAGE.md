@@ -458,7 +458,7 @@ Extensions without creator search support are left out. The chosen field stays i
   those rows show the number alone, since repeating it adds nothing — unless you switch on **borrowing**
   (below), which takes the names from another source.
 - Four keys sit under the cover (since v0.60.0): **Favourite** (heart; adds it to your favourites and smart offline
-  sync), **Offline** (*Save all offline*: copies every chapter to this device for reading with no connection), **List**
+  sync), **Offline** (choose chapters to save on this device), **List**
   (*Add to list*) and **More**. **More** holds the rest, grouped: *Reading* (notes and saved pages, mark all read
   or unread), *Chapters* (Find missing chapters, Archive slowly, and for an admin Check for new chapters and, while any
   is hidden, Show hidden chapters), *Share* (copy
@@ -4117,9 +4117,14 @@ Uchiyomi is a **PWA**. In your browser's menu choose **Install app** (or "Add to
 standalone, full-screen app icon; **Profile → Settings → This device → Install Uchiyomi** offers the same, with the
 steps for the browser you are in.
 
-**Offline:** favorite a series (or use the series page's **Offline** key, *Save all offline*, or a chapter's ⬇), and those chapters are stored on the
-device for reading with no connection. The **Offline** tab shows what's saved and a **Sync now** button;
-with **Keep favorites offline** on (**Profile → Settings → This device**), your favorites' next unread chapters
+To save a series on this device, tap **Offline**. **Next 10** starts where the reading button would take you,
+including a chapter in progress. **First 10** starts at the beginning. Change the count, choose **All unread** or
+**All chapters**, or **Pick chapters one by one**. The app remembers your last preset on this device. Saved and
+queued chapters count toward a range and are skipped when saving. The confirmation shows how many new copies
+you'll get. A chapter's ⬇ still saves just that chapter. Tap **Offline** again during a transfer to see progress.
+
+The **Offline** tab shows what's saved and a **Sync now** button.
+With **Keep favorites offline** on (**Profile → Settings → This device**), your favorites' next unread chapters
 auto-download while you're online. A cover with a
 small ⌁ badge has something saved on this device.
 
@@ -4129,6 +4134,20 @@ chapter. Each row shows the saved page or **Finished** where available.
 
 Chapter sizes count saved images. Earlier downloads may take a moment to measure. The storage bar
 estimates how much more this site can store. Your device may have a different amount of free space.
+
+Use **Offline** to pause or resume a batch, cancel its remaining transfers, or retry a failure.
+Saved chapters stay readable. A paused chapter may restart its transfer on resume. Paused batches
+stay paused through a restart or favorites sync. A future sync may save an unread favorite again
+after you cancel the batch or delete its copies.
+
+Sort saved series by the latest save, size or title. Tap **Manage** to select series, individual
+chapters or all finished chapters and review the count before deleting copies from this device.
+
+Under **Profile → Settings → This device → Remove finished chapters**, choose **After reading**,
+**After 24 hours** or **After 7 days** to clear copies automatically. The default is **Never**.
+This applies to chapters finished after you enable it, for this account on this device. The app
+waits until you leave the reader and can check that progress has synced and the server still
+has the chapter. Offline copies stay available until then.
 
 A partial chapter is saved offline with the same page positions as the server copy. Its placeholder page
 and retry caption remain visible offline, so a missing page is never mistaken for a shorter,

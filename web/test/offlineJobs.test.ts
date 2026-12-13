@@ -7,6 +7,7 @@ import { setCurrentUser } from '../lib/api';
 import { downloadChapter, getOfflineChapter, getPageBlob } from '../lib/downloads';
 import { controlOfflineJob, queueOfflineChapters, startOfflineWorker, retryOfflineJob, dismissOfflineJob } from '../lib/offlineJobs';
 import { batchBytes, DownloadRates } from '../lib/offlineDownloadProgress';
+import { runSmartOffline } from '../lib/offlineSync';
 
 const reader = 'reader', series = 'series';
 const browser = Object.assign(new EventTarget(), { __UCHIYOMI_BACKGROUND_DOWNLOADS__: false });
@@ -280,6 +281,53 @@ test('a stalled foreground transfer shows zero speed before the current page com
   assert.equal(await getOfflineChapter(book, reader), undefined);
   page.close();
   await saved.promise;
+});
+
+function smartOfflinePlan(t: TestContext, ids: string[], beforePage?: (book: string) => Promise<void>) {
+  const requested: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith('/api/offline/plan?')) return Response.json({ content: ids.map(bookId => ({ bookId, seriesId: series })) });
+    if (url.endsWith('/download-manifest')) {
+      const book = url.split('/')[3];
+      requested.push(book);
+      return manifest(book);
+    }
+    if (url === '/api/downloads') return Response.json({});
+    assert.match(url, /^\/pages\//);
+    const book = url.split('/')[2];
+    await beforePage?.(book);
+    return new Response(book);
+  });
+  return requested;
+}
+
+test('Smart Offline skips only the current account’s queued chapters', async t => {
+  await queueOfflineChapters(reader, series, 'Series', ['reserved']);
+  setCurrentUser('another-reader');
+  await queueOfflineChapters('another-reader', series, 'Series', ['available']);
+  setCurrentUser(reader);
+  const requests = smartOfflinePlan(t, ['reserved', 'available']);
+  const progress: number[][] = [];
+  assert.equal(await runSmartOffline(2, (done, total) => progress.push([done, total])), 1);
+  assert.deepEqual(requests, ['available']);
+  assert.deepEqual(progress, [[1, 1]]);
+  assert.equal(await getOfflineChapter('reserved', reader), undefined);
+  assert.equal((await getOfflineChapter('available', reader))?.userId, reader);
+});
+
+test('Smart Offline rechecks reservations before each chapter when a batch starts during the sync', async t => {
+  const requests = smartOfflinePlan(t, ['sync-first', 'sync-queued', 'sync-finished', 'sync-last'], async book => {
+    if (book !== 'sync-first') return;
+    await queueOfflineChapters(reader, series, 'Series', ['sync-queued']);
+    await downloadChapter('sync-finished', undefined, reader);
+  });
+  const progress: number[][] = [];
+  assert.equal(await runSmartOffline(4, (done, total) => progress.push([done, total])), 2);
+  assert.deepEqual(progress.at(-1), [2, 2]);
+  assert.deepEqual(requests, ['sync-first', 'sync-finished', 'sync-last']);
+  assert.equal(await getOfflineChapter('sync-queued', reader), undefined);
+  assert.deepEqual((await batches()).map(row => row.chapters.map(c => c.bookId)), [['sync-queued']]);
 });
 
 test('a wrapper connected to a server without transfer tickets downloads in the foreground', async t => {
@@ -600,6 +648,7 @@ test('pause aborts an active page, survives a restart, and resume keeps committe
   let paused = false;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.startsWith('/api/offline/plan?')) return Response.json({ content: [{ bookId: 'pause-next', seriesId: series }] });
     if (url.endsWith('/download-manifest')) return manifest(url.split('/')[3]);
     if (url === '/api/downloads') return Response.json({});
     const book = url.split('/')[2];
@@ -625,6 +674,8 @@ test('pause aborts an active page, survives a restart, and resume keeps committe
   assert.equal(await getOfflineChapter('pause-next', reader), undefined);
   stop();
   stop = startOfflineWorker(reader);
+  assert.equal(await runSmartOffline(5), 0);
+  assert.equal(await getOfflineChapter('pause-next', reader), undefined);
   await controlOfflineJob(reader, batch.id, 'resume');
   await t.waitFor(async () => assert.equal((await batches()).length, 0));
   assert.deepEqual(pages, ['pause-done', 'pause-next', 'pause-next']);

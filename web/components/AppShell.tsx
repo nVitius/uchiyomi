@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
 import { PALETTE_EVENT } from '@/lib/palette';
+import { watchOfflineCleanup } from '@/lib/offlineManagement';
 import { runSmartOffline } from '@/lib/offlineSync';
 import { startOfflineWorker } from '@/lib/offlineJobs';
 import { offlineOutcome } from '@/lib/notices';
@@ -148,6 +149,12 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
       if (result) toast(result.msg, result.type, { key });
     });
   }, [offlineOwner, toast]);
+
+  const reading = path.startsWith('/reader');
+  useEffect(() => {
+    if (!offlineOwner || status !== 'authed' || reading || isDesktop()) return;
+    return watchOfflineCleanup(offlineOwner);
+  }, [offlineOwner, status, reading]);
 
   // smart offline: keep favorites' latest unread chapters downloaded. Never on desktop, where "Save offline"
   // is hidden: it would copy chapters already on this disk into the window's storage (lib/desktop.ts).

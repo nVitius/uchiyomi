@@ -74,7 +74,7 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Tap **Offline** on a series to save chapters. Tap it again to see progress. Once the Offline page shows **Downloading now**, iOS can continue the submitted transfers when you lock the phone or switch apps. On return, Uchiyomi prepares completed chapters for the reader, even without a connection. With an older server or wrapper, keep the app open while saving.
+3. Tap **Offline** on a series, choose chapters and confirm the save. Tap it again to see progress. Once the Offline page shows **Downloading now**, iOS can continue the submitted transfers when you lock the phone or switch apps. On return, Uchiyomi prepares completed chapters for the reader, even without a connection. With an older server or wrapper, keep the app open while saving.
    If a transfer stops, open **Offline** and choose **Retry remaining**. Swiping the app away can cancel outstanding iOS transfers.
 4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
 

@@ -1,0 +1,120 @@
+import { api, getCurrentUser } from './api';
+import { listDownloads, removeSavedCopies, type OfflineChapter } from './downloads';
+import { fetchAllBooks } from './seriesBooks';
+import { serverReachableHint } from './desktop';
+
+export type OfflineSort = 'recent' | 'size' | 'title';
+
+export function savedSeries(items: readonly OfflineChapter[], sort: OfflineSort) {
+  const groups = new Map<string, OfflineChapter[]>();
+  for (const chapter of items) {
+    let group = groups.get(chapter.seriesId);
+    if (!group) {
+      group = [];
+      groups.set(chapter.seriesId, group);
+    }
+    group.push(chapter);
+  }
+  const rows = Array.from(groups, ([id, chapters]) => ({
+    id, chapters, title: chapters[0].seriesTitle,
+    latest: chapters.reduce((date, c) => Math.max(date, c.savedAt), 0),
+    size: chapters.every(c => c.sizeMeasured) ? chapters.reduce((n, c) => n + c.totalBytes, 0) : null,
+  }));
+  const names = new Intl.Collator(undefined, { numeric: true });
+  return rows.sort((a, b) => {
+    if (sort === 'size' && a.size !== b.size) return (b.size ?? -1) - (a.size ?? -1);
+    if (sort === 'recent' && a.latest !== b.latest) return b.latest - a.latest;
+    return names.compare(a.title, b.title) || a.id.localeCompare(b.id);
+  });
+}
+
+export type Retention = 'off' | 'leave' | 'day' | 'week';
+const delay = { leave: 0, day: 86_400_000, week: 7 * 86_400_000 };
+interface Policy { retention: Retention; since: number }
+const prefKey = (owner: string) => 'uchiyomi.remove-finished.' + owner;
+const changed = 'uchiyomi-offline-retention';
+
+export function removalPolicy(owner: string): Policy {
+  try {
+    const value = JSON.parse(localStorage.getItem(prefKey(owner)) ?? 'null');
+    if (value && typeof value.retention === 'string' && Object.hasOwn(delay, value.retention) && Number.isSafeInteger(value.since) && value.since > 0)
+      return value;
+  } catch { /* A missing or inaccessible preference never enables deletion. */ }
+  return { retention: 'off', since: 0 };
+}
+
+export function setRemovalPolicy(owner: string, retention: Retention) {
+  if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
+  const previous = removalPolicy(owner);
+  if (previous.retention === retention) return;
+  if (retention === 'off') localStorage.removeItem(prefKey(owner));
+  else localStorage.setItem(prefKey(owner), JSON.stringify({ retention, since: previous.since || Date.now() }));
+  window.dispatchEvent(new Event(changed));
+}
+
+export async function removeFinishedWhenSynced(owner: string, signal: AbortSignal, now = Date.now()) {
+  const { retention, since } = removalPolicy(owner);
+  if (retention === 'off' || getCurrentUser() !== owner || !serverReachableHint() || signal.aborted) return 0;
+  const due = (await listDownloads(owner)).filter(c => c.lastCompleted && c.lastPageAt != null &&
+    c.lastPageAt >= Math.max(since, c.savedAt) && now - c.lastPageAt >= delay[retention] && !c.pendingDownloadReport);
+  let removed = 0;
+  for (const { id, chapters } of savedSeries(due, 'recent')) {
+    if (signal.aborted || getCurrentUser() !== owner) break;
+    // If a server pruned the file after the download, this device may have the only copy.
+    // A failed or stale progress sync also leaves the local copy available for the reader.
+    let books;
+    try {
+      books = await fetchAllBooks(id, url => api(url, { expectedOwnerId: owner, signal }));
+    } catch {
+      // An unavailable series can't prove the local copy is safe to remove.
+      continue;
+    }
+    const available = new Set(books.content.filter(book => book.seriesId === id && !book.pruned &&
+      book.media?.pagesCount > 0 && book.readProgress?.completed).map(book => book.id));
+    const policy = removalPolicy(owner);
+    if (signal.aborted || policy.since !== since || policy.retention !== retention) break;
+    removed += await removeSavedCopies(owner, chapters.filter(c => available.has(c.bookId)), signal);
+  }
+  return removed;
+}
+
+// Only mounted outside the reader. Abort the server checks and any uncommitted
+// removals immediately when a chapter opens or the active account changes.
+export function watchOfflineCleanup(owner: string) {
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    clearTimeout(timer);
+    controller?.abort();
+  };
+  const schedule = () => {
+    stop();
+    if (document.visibilityState === 'hidden' || removalPolicy(owner).retention === 'off') return;
+    const { signal } = controller = new AbortController();
+    let retry = 30_000;
+    const run = async () => {
+      try { await removeFinishedWhenSynced(owner, signal); }
+      catch { /* Keep the copies until connectivity, storage, and the account are available. */ }
+      // Retry briefly after reconnect while the progress outbox drains, then
+      // back off. A pruned series can stay on a device for months.
+      if (!signal.aborted) {
+        timer = setTimeout(run, retry);
+        retry = Math.min(30 * 60_000, retry * 4);
+      }
+    };
+    timer = setTimeout(run, 1000);
+  };
+  const onStorage = (e: StorageEvent) => { if (!e.key || e.key === prefKey(owner)) schedule(); };
+  window.addEventListener(changed, schedule);
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('online', schedule);
+  document.addEventListener('visibilitychange', schedule);
+  schedule();
+  return () => {
+    stop();
+    window.removeEventListener(changed, schedule);
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('online', schedule);
+    document.removeEventListener('visibilitychange', schedule);
+  };
+}

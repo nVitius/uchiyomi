@@ -464,8 +464,12 @@ try {
       await tapVisible(libraryLink.asElement());
       await page.waitForSelector('[data-chapter-rows] [id^="ch-"]');
       phase = 'queuing the series';
-      const saveButton = await page.waitForSelector('::-p-aria(Save all offline)');
+      const saveButton = await page.waitForSelector('::-p-aria(Choose chapters to save offline)');
       await tapVisible(saveButton);
+      const all = await page.waitForSelector('input[name="offline-range"][value="all"]');
+      await tapVisible(all);
+      const confirm = await page.waitForSelector('[data-offline-save-confirm]');
+      await tapVisible(confirm);
       phase = 'opening the queued download';
       const progressButton = await page.waitForFunction(() =>
         [...document.querySelectorAll('button')].find(b => /view offline downloads/i.test(b.textContent || '')));
