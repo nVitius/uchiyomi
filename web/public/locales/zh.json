@@ -2,7 +2,7 @@
   "_meta": {
     "language": "zh",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4856
+    "strings": 4866
   },
   "1 check found something": "1 项检查发现问题",
   "1 member": "1 位成员",
@@ -760,6 +760,16 @@
   "Remove from this device": "从此设备移除",
   "Replace": "替换",
   "Replace…": "替换…",
+  "Choose chapters to save offline": "选择要离线保存的章节",
+  "Next {n}": "接下来 {n} 章",
+  "All unread": "全部未读",
+  "All chapters": "全部章节",
+  "Number of chapters": "章节数",
+  "Enter a positive whole number": "请输入正整数",
+  "Starting with {chapter}": "从 {chapter} 开始",
+  "Nothing to save in this selection": "所选范围内没有可保存的章节",
+  "Save 1 chapter": "保存 1 章",
+  "Save {n} chapters": "保存 {n} 章",
   "Save all offline": "全部保存到离线",
   "Saved {n} chapters offline": "已将 {n} 章保存到离线",
   "Saving {n} chapters offline…": "正在将 {n} 章保存到离线…",
