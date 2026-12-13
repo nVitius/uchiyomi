@@ -19,7 +19,7 @@ import { t as tr } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { isDesktop, serverReachableHint } from '@/lib/desktop';
 import { canDownload, useAuth } from '@/lib/auth';
-import { downloadsHref } from '@/lib/libraryView';
+import { DEVICE_LIBRARY, downloadsHref } from '@/lib/libraryView';
 
 function hasSize(chapter: OfflineChapter): boolean {
   return chapter.sizeMeasured === true;
@@ -159,6 +159,9 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           )}
         </div>
         {loaded && <OfflineStorageMeter savedBytes={totalBytes} estimate={usage} />}
+        <Link href={DEVICE_LIBRARY} className="mt-2 inline-flex min-h-9 items-center text-sm font-medium text-accent">
+          {tr('On this device')}
+        </Link>
       </header>
 
       {/* This page is this device's copies, and only them (v0.49.0). What the server fetches moved to Library ->
@@ -175,7 +178,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           sub={online
             ? tr('Tap the download icon on any chapter — or turn on Keep favorites offline under Profile → Settings → Downloads — to read offline. Perfect for flights and commutes.')
             : tr('Nothing is saved on this device, and there is no connection to fetch anything with. Reconnect and download a chapter to read it here.')}
-          cta={/* no cta offline: it points at the library, which is built entirely from the server */
+          cta={
             online ? { href: '/library', label: tr('Browse library') } : undefined} />
       ) : (
         <div className="board px-5 pt-4 lg:px-0" data-offline-series-list>

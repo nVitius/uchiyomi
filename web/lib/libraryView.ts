@@ -1,7 +1,7 @@
 import { readTab } from './tabParam';
 
 /**
- * The Library page's two views (v0.49.0): the series grid, and Library -> Downloads, what the server is
+ * The Library page's two server views (v0.49.0): the series grid, and Library -> Downloads, what the server is
  * fetching. One page with a switch rather than a second route, because the owner asked for the switch on the
  * Library page -- and the view lives in the URL (`/library/?view=downloads`, with `&folder=` to point at one
  * series), so Back from a series opened in Downloads comes back to Downloads, and the add dialog, the series
@@ -9,6 +9,16 @@ import { readTab } from './tabParam';
  */
 export const LIBRARY_VIEWS = ['series', 'downloads'] as const;
 export type LibraryView = (typeof LIBRARY_VIEWS)[number];
+
+export const DEVICE_LIBRARY = '/library/?view=device';
+
+/** Device links use the static export's canonical path so a cold launch needs no redirects. */
+export function deviceLibraryHref(seriesId?: string, search?: string): string {
+  const params = new URLSearchParams({ view: 'device' });
+  if (seriesId) params.set('series', seriesId);
+  if (search) params.set('q', search);
+  return `/library/?${params}`;
+}
 
 /**
  * The view a `?view=` value names. Downloads only for a viewer who may download: the route behind it refuses

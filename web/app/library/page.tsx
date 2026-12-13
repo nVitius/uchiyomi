@@ -33,6 +33,8 @@ import { selectedText } from '@/lib/counted';
 import { followBulkNewest, BULK_NEWEST_POLL_MS, type BulkNewestStatus } from '@/lib/bulkNewest';
 import { useLayer } from '@/lib/layers';
 import { useReduceEffects } from '@/lib/effects';
+import { isDesktop } from '@/lib/desktop';
+import { DeviceLibrary, useDeviceView } from '@/components/DeviceLibrary';
 import { readView, type LibraryView } from '@/lib/libraryView';
 import { kickDownloads, useDownloadsRing } from '@/lib/useServerDownloads';
 import { findRefusal } from '@/lib/useFindRun';
@@ -628,7 +630,7 @@ function LibraryInner() {
             )}
           </div>
         </div>
-        {mayDownload && <ViewSwitch view={view} onView={(v) => setParam('view', v === 'series' ? '' : v)} />}
+        {(mayDownload || !isDesktop()) && <ViewSwitch view={view} onView={(v) => setParam('view', v === 'series' ? '' : v)} />}
         {series && <>
         {/* How many there are, or match: the order is the toolbar's Sort key now, which says it on its face. Dimmed while
             the count is the shelf being replaced. */}
@@ -996,18 +998,23 @@ function LibraryInner() {
  * A switch, not a navigation: it replaces the URL (the page's one `setParam`), so Back leaves the Library
  * rather than walking back through the tabs. The underline slides only when motion is welcome.
  */
-function ViewSwitch({ view, onView }: { view: LibraryView; onView: (v: LibraryView) => void }) {
+type LibraryTab = LibraryView | 'device';
+
+function ViewSwitch({ view, onView }: { view: LibraryTab; onView: (v: LibraryTab) => void }) {
+  const { user } = useAuth();
   const ring = useDownloadsRing();
   const plain = useReduceEffects();
   const still = useReducedMotion();
-  const tabs: [LibraryView, string][] = [['series', tr('Series')], ['downloads', tr('Downloads')]];
+  const tabs: [LibraryTab, string][] = [['series', tr('Series')]];
+  if (canDownload(user)) tabs.push(['downloads', tr('Downloads')]);
+  if (!isDesktop()) tabs.push(['device', tr('On this device')]);
   return (
-    <div role="tablist" aria-label={tr('Library')} className="mt-2 flex items-end gap-6 border-b border-ink-800/80">
+    <div role="tablist" aria-label={tr('Library')} className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2 border-b border-ink-800/80 sm:gap-x-6">
       {tabs.map(([v, label]) => {
         const on = v === view;
         return (
           <button key={v} type="button" role="tab" aria-selected={on} data-view-tab={v} onClick={() => { if (!on) onView(v); }}
-            className={`relative -mb-px flex items-center gap-1.5 pb-2 pt-1 text-sm font-semibold transition-colors ${on ? 'text-fog-50' : 'text-fog-500 hover:text-fog-200'}`}>
+            className={`relative flex shrink-0 items-center gap-1.5 pb-2 pt-1 text-sm font-semibold transition-colors ${on ? 'text-fog-50' : 'text-fog-500 hover:text-fog-200'}`}>
             {label}
             {v === 'downloads' && ring.show && ring.progress !== 'idle' && (
               <ProgressRing progress={ring.progress} size={16} tone={ring.slow ? 'amber' : 'accent'} static={ring.slow} />
@@ -1017,7 +1024,7 @@ function ViewSwitch({ view, onView }: { view: LibraryView; onView: (v: LibraryVi
             )}
             {v === 'downloads' && ring.attention && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
             {on && (
-              <motion.span layoutId="libview" aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 rounded-sm bg-accent"
+              <motion.span layoutId="libview" aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 rounded-sm bg-accent"
                 transition={plain || still ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 40 }} />
             )}
           </button>
@@ -1027,10 +1034,21 @@ function ViewSwitch({ view, onView }: { view: LibraryView; onView: (v: LibraryVi
   );
 }
 
+// Keep the server-backed Library unmounted when its data cannot be fetched. An
+// installed app can reach this page directly without ever visiting Library online.
+function LibraryEntry() {
+  const { offline, show, ownerId, switchTab } = useDeviceView();
+  if (!show) return <LibraryInner />;
+  if (!ownerId) return null;
+  return <DeviceLibrary key={ownerId} ownerId={ownerId} offline={offline}>
+    {!offline && <ViewSwitch view="device" onView={switchTab} />}
+  </DeviceLibrary>;
+}
+
 export default function LibraryPage() {
   return (
     <Suspense fallback={<div className="min-h-screen-d" />}>
-      <LibraryInner />
+      <LibraryEntry />
     </Suspense>
   );
 }
