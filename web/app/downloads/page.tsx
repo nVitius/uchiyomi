@@ -8,7 +8,8 @@ import { chapterOrderAsc } from '@/lib/chapterOrder';
 import { offlineContinue, offlineProgress, orderOfflineChapters } from '@/lib/offlineReading';
 import { readerHref } from '@/lib/healthLinks';
 import { OfflineStorageMeter } from '@/components/OfflineStorageMeter';
-import { listDownloadsWithSizes, deleteDownload, deleteSeriesDownloads, clearAllDownloads, storageEstimate, OfflineChapter } from '@/lib/downloads';
+import { listDownloadsWithSizes, removeSavedCopies, storageEstimate, OfflineChapter } from '@/lib/downloads';
+import { savedSeries, type OfflineSort } from '@/lib/offlineManagement';
 import { OfflineCover } from '@/components/OfflineCover';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { runSmartOffline } from '@/lib/offlineSync';
@@ -44,8 +45,11 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(() => new Set());
-  // What a delete asks first (ConfirmDialog, UI refresh: it was window.confirm).
-  const [asking, setAsking] = useState<{ kind: 'series'; seriesId: string; title: string; count: number } | { kind: 'all' } | null>(null);
+  const [sort, setSort] = useState<OfflineSort>('recent');
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [asking, setAsking] = useState<{ copies: OfflineChapter[]; title?: string } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const toast = useToast();
   const router = useRouter();
   const ownerId = user?.id ?? null;
@@ -112,27 +116,36 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
     });
   };
 
-  const remove = async (bookId: string) => {
-    await deleteDownload(bookId, ownerId);
-    refresh();
+  const selected = items.filter(item => picked.has(item.bookId));
+  const finished = items.filter(item => item.lastCompleted);
+  const togglePicked = (copies: OfflineChapter[]) => {
+    setPicked(current => {
+      const next = new Set(current);
+      const checked = copies.every(c => current.has(c.bookId));
+      for (const copy of copies) {
+        if (checked) next.delete(copy.bookId);
+        else next.add(copy.bookId);
+      }
+      return next;
+    });
   };
 
-  // Every count on this page is one pair of keys, in the reader's words: they were English in every language, and
-  // "Deleted 1 chapters" in English (v0.49.1).
-  const deleted = (n: number) => (n === 1 ? tr('Deleted 1 chapter') : tr('Deleted {n} chapters', { n }));
-
-  const removeSeries = async (seriesId: string) => {
-    const n = await deleteSeriesDownloads(seriesId, ownerId);
-    if (getCurrentUser() !== ownerId) return;
-    toast(deleted(n), 'success');
-    refresh();
-  };
-
-  const removeAll = async () => {
-    const n = await clearAllDownloads(ownerId);
-    if (getCurrentUser() !== ownerId) return;
-    toast(deleted(n), 'success');
-    refresh();
+  const remove = async () => {
+    if (!asking || removing || !ownerId) return;
+    setRemoving(true);
+    try {
+      const n = await removeSavedCopies(ownerId, asking.copies);
+      if (getCurrentUser() !== ownerId) return;
+      toast(n === 1 ? tr('Deleted 1 chapter') : tr('Deleted {n} chapters', { n }), 'success');
+      setPicked(new Set());
+      setPicking(false);
+    } catch {
+      if (getCurrentUser() === ownerId) toast(tr('Could not remove all selected chapters'), 'error');
+    } finally {
+      setRemoving(false);
+      setAsking(null);
+      refresh();
+    }
   };
 
   const sync = async () => {
@@ -147,11 +160,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
     setSyncing(false);
   };
 
-  // By series -- its id, not its title: two series may share one.
-  const groups = items.reduce<Record<string, OfflineChapter[]>>((acc, c) => {
-    (acc[c.seriesId] ||= []).push(c);
-    return acc;
-  }, {});
+  const groups = savedSeries(items, sort);
   const totalBytes = savedSize(items);
   const ascending = chapterOrderAsc(user?.settings);
   // The server's covers only while it answers this account; else the saved pages (components/OfflineCover.tsx).
@@ -170,10 +179,6 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           <span>{items.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: items.length })}
             {items.length > 0 && totalBytes != null && <> · {bytes(totalBytes)}</>}</span>
           {!online && <span className="inline-flex items-center gap-1 text-accent"><IcWifiOff width={13} height={13} /> {tr('offline')}</span>}
-          {items.length > 0 && (
-            <button onClick={() => setAsking({ kind: 'all' })} className="btn-key btn-key-danger ms-auto">
-              <IcTrash width={13} height={13} />{tr('Delete all')}</button>
-          )}
         </div>
         {loaded && <OfflineStorageMeter savedBytes={totalBytes} estimate={usage} />}
       </header>
@@ -196,6 +201,40 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
         </section>
       )}
 
+      {items.length > 0 && (
+        <div className="space-y-2 px-5 pt-4 lg:px-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex min-w-0 items-center gap-2 text-xs text-fog-400">
+              {tr('Sort by')}
+              <select value={sort} onChange={e => setSort(e.target.value as OfflineSort)}
+                className="field max-w-44 cursor-pointer py-2 text-xs [color-scheme:dark]">
+                <option value="recent">{tr('Recently saved')}</option>
+                <option value="size">{tr('Largest first')}</option>
+                <option value="title">{tr('Title')}</option>
+              </select>
+            </label>
+            <button type="button" aria-pressed={picking} className="btn-key"
+              onClick={() => { setPicking(!picking); setPicked(new Set()); }}>
+              {picking ? tr('Done') : tr('Manage')}
+            </button>
+          </div>
+          {picking && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button className="btn-key" onClick={() => togglePicked(items)}>
+                {selected.length === items.length ? tr('Deselect all') : tr('Select all')}
+              </button>
+              {finished.length > 0 && <button className="btn-key" onClick={() => setPicked(new Set(finished.map(c => c.bookId)))}>
+                {tr('Select finished')}
+              </button>}
+              <button className="btn-key btn-key-danger ms-auto" disabled={!selected.length}
+                onClick={() => setAsking({ copies: selected })}>
+                <IcTrash width={14} height={14} /> {tr('Delete ({n})', { n: selected.length })}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {loaded && items.length === 0 && jobs.length === 0 ? (
         <EmptyState art={ART.emptyDownloads} title={tr('No downloads yet')}
           sub={online
@@ -205,9 +244,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
             online ? { href: '/library', label: tr('Browse library') } : undefined} />
       ) : (
         <div className="board px-5 pt-4 lg:px-0" data-offline-series-list>
-          {Object.entries(groups).map(([seriesId, chapters]) => {
-            const title = chapters[0].seriesTitle;
-            const seriesBytes = savedSize(chapters);
+          {groups.map(({ id: seriesId, title, chapters, size: seriesBytes }) => {
             const reading = offlineContinue(chapters);
             const expanded = expandedSeries.has(seriesId);
             const listId = `offline-chapters-${seriesId}`;
@@ -229,12 +266,19 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
                       <IcChevronRight aria-hidden width={16} height={16} className={`shrink-0 text-fog-400 ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
                     </button>
                   </h2>
-                  <button onClick={() => setAsking({ kind: 'series', seriesId, title, count: chapters.length })}
+                  {picking ? (
+                    <label className="grid size-11 shrink-0 cursor-pointer place-items-center">
+                      <input type="checkbox" className="size-5 accent-accent" aria-label={tr('Select {title}', { title })}
+                        checked={chapters.every(c => picked.has(c.bookId))}
+                        ref={input => { if (input) input.indeterminate = !input.checked && chapters.some(c => picked.has(c.bookId)); }}
+                        onChange={() => togglePicked(chapters)} />
+                    </label>
+                  ) : <button onClick={() => setAsking({ copies: chapters, title })}
                     className="btn-key btn-key-danger w-8 shrink-0 px-0" aria-label={tr('Delete all of {title}', { title })} title={tr('Delete all of {title}', { title })}>
                     <IcTrash width={14} height={14} />
-                  </button>
+                  </button>}
                 </div>
-                {reading && (
+                {!picking && reading && (
                   <Link href={readerHref(reading.bookId)} data-offline-continue
                     aria-label={[title, reading.label, reading.caption].filter(Boolean).join(' · ')}
                     className="mx-3 mb-3 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent hover:bg-accent/20">
@@ -261,9 +305,14 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
                             </span>
                           </span>
                         </Link>
-                        <button onClick={() => remove(c.bookId)} className="btn-key w-8 shrink-0 px-0" aria-label={tr('Delete')} title={tr('Delete')}>
+                        {picking ? (
+                          <label className="grid size-11 shrink-0 cursor-pointer place-items-center">
+                            <input type="checkbox" className="size-5 accent-accent" aria-label={tr('Select {title}', { title: c.title })}
+                              checked={picked.has(c.bookId)} onChange={() => togglePicked([c])} />
+                          </label>
+                        ) : <button onClick={() => setAsking({ copies: [c] })} className="btn-key w-8 shrink-0 px-0" aria-label={tr('Delete')} title={tr('Delete')}>
                           <IcTrash width={14} height={14} />
-                        </button>
+                        </button>}
                       </li>
                     );
                   })}
@@ -276,14 +325,18 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
 
       {asking && (
         <ConfirmDialog
-          title={asking.kind === 'all'
-            ? (items.length === 1 ? tr('Delete the downloaded chapter on this device?') : tr('Delete all {n} downloaded chapters on this device?', { n: items.length }))
-            : (asking.count === 1 ? tr('Delete the downloaded chapter of “{title}”?', { title: asking.title }) : tr('Delete all {n} downloaded chapters of “{title}”?', { n: asking.count, title: asking.title }))}
+          title={asking.title
+            ? (asking.copies.length === 1 ? tr('Delete the downloaded chapter of “{title}”?', { title: asking.title })
+              : tr('Delete all {n} downloaded chapters of “{title}”?', { n: asking.copies.length, title: asking.title }))
+            : (asking.copies.length === 1 ? tr('Delete the downloaded chapter on this device?')
+              : asking.copies.length === items.length ? tr('Delete all {n} downloaded chapters on this device?', { n: asking.copies.length })
+              : tr('Delete selected chapters?'))}
           body={tr('Only the copies on this device. The chapters stay on the server.')}
-          confirmLabel={tr('Delete')}
+          confirmLabel={asking.copies.length > 1 ? tr('Delete ({n})', { n: asking.copies.length }) : tr('Delete')}
+          busy={removing}
           danger
-          onConfirm={() => { const a = asking; setAsking(null); if (a.kind === 'all') void removeAll(); else void removeSeries(a.seriesId); }}
-          onClose={() => setAsking(null)}
+          onConfirm={() => void remove()}
+          onClose={() => { if (!removing) setAsking(null); }}
         />
       )}
     </div>

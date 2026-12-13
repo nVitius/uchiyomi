@@ -14,7 +14,7 @@ const batch: OfflineJob = {
 function render(details: Partial<OfflineJob> = {}) {
   const job = { ...batch, ...details };
   const html = renderToStaticMarkup(createElement(OfflineJobProgress, {
-    job, onRetry() {}, onDismiss() {},
+    job, onRetry() {}, onDismiss() {}, onControl() {},
   }));
   const bars: string[] = html.match(/<[^>]+role="progressbar"[^>]*>/g) ?? [];
   assert.equal(bars.filter(bar => bar.includes('Chapters saved for Test Series')).length, 1);
@@ -67,4 +67,20 @@ test('failed batches retain saved progress, downloaded bytes, and recovery actio
   assert.deepEqual(stats, { Downloaded: '1.2 KB', 'Download speed': 'Not available' });
   assert.match(html, /<button[^>]*>Retry remaining<\/button>/);
   assert.match(html, /<button[^>]*>Dismiss<\/button>/);
+});
+
+test('active, paused and transitioning jobs expose only controls that can run', () => {
+  for (const state of ['queued', 'saving', 'transferring', 'reconnecting'] as const) {
+    const { html } = render({ state });
+    assert.match(html, />Pause<\/button>/);
+    assert.match(html, />Cancel download<\/button>/);
+    assert.doesNotMatch(html, />Resume<\/button>/);
+  }
+  const paused = render({ state: 'paused' }).html;
+  assert.match(paused, />Resume<\/button>/);
+  assert.match(paused, />Cancel download<\/button>/);
+  assert.doesNotMatch(paused, />Pause<\/button>/);
+  for (const state of ['pausing', 'cancelling'] as const) {
+    assert.doesNotMatch(render({ state }).html, /<button/);
+  }
 });
