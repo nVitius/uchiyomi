@@ -1906,6 +1906,10 @@ DELETE /api/downloads/:bookId     GET    /api/books/:id/download-manifest
 POST   /api/books/:id/offline-transfer    GET    /api/offline-transfer
 ```
 
+The chapter manifest can include a numeric `numberSort` for reading order and the caller’s
+`readProgress` (`page`, `completed`, `lastModified`). The timestamp records when the position was
+saved so a download can preserve more recent progress on the device.
+
 A signed-in native reader can request a background transfer for a visible chapter using its access token
 and matching refresh cookie. Supply its existing `deviceId` in the optional JSON body to record
 the chapter as downloading on that device. A repeat handoff preserves a completed copy.

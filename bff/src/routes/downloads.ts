@@ -29,8 +29,13 @@ async function downloadableBook(ctx: ViewCtx, id: string, reply: FastifyReply) {
 // Both the browser and the background transfer carry the reader's page versions, placeholder
 // metadata, reading direction and personal spread marks in the same manifest.
 async function downloadManifest(ctx: ViewCtx, ownerId: string, id: string, book: any) {
-  const [pages, series] = await Promise.all([
+  const [pages, readProgress, series] = await Promise.all([
     content.bookPages(ctx, id),
+    // A backend book can carry a shared account's progress. Only copy this viewer's own row.
+    one<{ page: number; completed: boolean; lastModified: Date }>(
+      'SELECT page, completed, updated_at AS "lastModified" FROM read_progress WHERE user_id = $1 AND book_id = $2',
+      [ownerId, id],
+    ),
     book.seriesId ? content.series(ctx, book.seriesId).catch(() => null) : Promise.resolve(null),
   ]);
   const readingDirection = series?.metadata?.readingDirection ?? 'WEBTOON';
@@ -76,6 +81,8 @@ async function downloadManifest(ctx: ViewCtx, ownerId: string, id: string, book:
     seriesTitle: book.seriesTitle ?? series?.metadata?.title ?? '',
     title: book.metadata?.title ?? book.name,
     number: book.metadata?.number ?? book.number,
+    numberSort: book.metadata?.numberSort,
+    readProgress: readProgress ?? undefined,
     pageCount: mapped.length,
     readingDirection,
     mediaType: book.media?.mediaType ?? null,
