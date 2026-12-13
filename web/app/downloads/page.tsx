@@ -208,9 +208,9 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
         <div className="space-y-2 px-5 pt-4 lg:px-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="flex min-w-0 items-center gap-2 text-xs text-fog-400">
-              {tr('Sort by')}
+              <span className="shrink-0">{tr('Sort by')}</span>
               <select value={sort} onChange={e => setSort(e.target.value as OfflineSort)}
-                className="field max-w-44 cursor-pointer py-2 text-xs [color-scheme:dark]">
+                className="field w-auto min-w-0 max-w-44 cursor-pointer py-2 text-xs [color-scheme:dark]">
                 <option value="recent">{tr('Recently saved')}</option>
                 <option value="size">{tr('Largest first')}</option>
                 <option value="title">{tr('Title')}</option>
