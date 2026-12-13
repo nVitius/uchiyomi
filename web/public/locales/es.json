@@ -2,7 +2,7 @@
   "_meta": {
     "language": "es",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4840
+    "strings": 4856
   },
   "1 check found something": "1 comprobación encontró algo",
   "1 member": "1 miembro",
@@ -2555,7 +2555,7 @@
   "Syncing…": "Sincronizando…",
   "Sync now": "Sincronizar ahora",
   "offline": "sin conexión",
-  "{used} of {total} device storage used": "{used} de {total} del almacenamiento del dispositivo en uso",
+  "Up to {size} more within this site’s estimated storage limit": "Hasta {size} más dentro del límite de almacenamiento estimado para este sitio",
   "Delete all of {title}": "Eliminar todo de {title}",
   "1 page": "1 página",
   "This PC": "Este PC",
@@ -4843,5 +4843,21 @@
   "The stored value could not be read. Enter it again.": "No se pudo leer el valor guardado. Introdúcelo de nuevo.",
   "Could not load these settings.": "No se pudieron cargar estos ajustes.",
   "Auto Update?": "¿Actualizar automáticamente?",
-  "Let the nightly sweep fetch new chapters from this source.": "Deja que el barrido nocturno de capítulos descargue los capítulos nuevos de esta fuente."
+  "Let the nightly sweep fetch new chapters from this source.": "Deja que el barrido nocturno de capítulos descargue los capítulos nuevos de esta fuente.",
+  "View offline downloads": "Ver las descargas sin conexión",
+  "Could not queue these chapters": "No se pudieron añadir estos capítulos a la cola",
+  "Could not retry this download": "No se pudo reintentar esta descarga",
+  "Could not dismiss this download": "No se pudo descartar esta descarga",
+  "Preparing download…": "Preparando la descarga…",
+  "Free up space on this device and try again.": "Libera espacio en este dispositivo y vuelve a intentarlo.",
+  "The download could not be completed.": "No se pudo completar la descarga.",
+  "Retry remaining": "Reintentar los capítulos pendientes",
+  "Chapters saved for {series}": "Capítulos guardados de {series}",
+  "Downloaded": "Datos descargados",
+  "Download speed": "Velocidad de descarga",
+  "{rate}/s": "{rate}/s",
+  "Couldn’t save the chapter for offline reading. Retry to use the copy already on this device.": "No se pudo guardar el capítulo para leerlo sin conexión. Vuelve a intentarlo para usar la copia que ya está en este dispositivo.",
+  "Current chapter": "Capítulo actual",
+  "Reconnecting to the downloader on this device…": "Reconectando con el gestor de descargas de este dispositivo…",
+  "Could not reconnect to the downloader on this device. Try again.": "No se pudo reconectar con el gestor de descargas de este dispositivo. Inténtalo de nuevo."
 }

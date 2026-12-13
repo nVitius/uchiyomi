@@ -100,8 +100,9 @@ sites' terms and your local law.
   optional download; nothing changes until an admin turns it on.
 - **True-black OLED interface**, or a softer *Graphite* or *Midnight* if you prefer, built for a phone and installable
   as a PWA.
-- **Offline downloads** — save chapters to the device and read them with no connection at all; with *Keep favorites
-  offline* on, your favourites' next unread chapters download to the phone by themselves.
+- **Offline downloads** — save chapters to this device from a series. Tap **Offline** again to see chapter and page
+  progress or retry the remaining chapters. In the iOS app, downloads handed to iOS can continue while the phone
+  is locked. With *Keep favorites offline* on, your favourites' next unread chapters are saved automatically.
 - **A Home that knows what to read next** — *Keep reading*, *Pick back up* for the series you stopped part-way months
   ago, *Hidden gems* (well rated on AniList, read by nobody in the house) and *Because you read*, in the order you
   choose: **Customize** moves its rails and hides the ones you don't use.

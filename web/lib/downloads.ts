@@ -1,7 +1,9 @@
 // Offline chapter store (IndexedDB): page blobs + chapter metadata + a progress outbox.
 import { openDB, IDBPDatabase } from 'idb';
 import { usesNativeCache } from './native';
+import { serverReachableHint } from './desktop';
 import { api, apiResponse, ApiError, getCurrentUser } from './api';
+import { orderOfflineChapters } from './offlineReading';
 import { DownloadManifest } from './types';
 import { deviceId } from './device';
 
@@ -34,7 +36,11 @@ export interface OfflineChapter {
   pageCount: number;
   readingDirection?: string;
   totalBytes: number;
+  /** Older records copied the server's estimate, which can omit some or all page sizes. */
+  sizeMeasured?: true;
   savedAt: number;
+  /** Identifies the committed copy awaiting its server completion report. Older copies have no pending report. */
+  pendingDownloadReport?: string;
   /**
    * Where this reader last was in this chapter, and when.
    *
@@ -193,6 +199,7 @@ export function peekDownloadedSeriesIds(): Set<string> | null {
 /** Called by every write below. Reintroduce by dropping a call: the badges lie until the tab is reloaded. */
 export function invalidateDownloadedSeries(): void {
   seriesIdCache = null;
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('uchiyomi-offline-chapters-changed'));
   if (seriesIdRead) { stale.add(seriesIdRead); seriesIdRead = null; }
 }
 
@@ -207,6 +214,86 @@ export async function listDownloads(expectedOwnerId?:string|null): Promise<Offli
   } catch { return []; }
 }
 
+/** Only the Offline page needs the sizes. Show its chapter links immediately while measuring older copies. */
+export async function listDownloadsWithSizes(owner: string, onListed?: (items: OfflineChapter[]) => void, signal?: AbortSignal): Promise<OfflineChapter[]> {
+  const items = await listDownloads(owner);
+  if (!sameActor(owner) || signal?.aborted) return [];
+  if (items.every(c => c.sizeMeasured)) return items;
+  onListed?.(items);
+
+  const result: OfflineChapter[] = [];
+  for (const chapter of items) {
+    if (!sameActor(owner) || signal?.aborted) return [];
+    if (chapter.sizeMeasured) result.push(chapter);
+    else {
+      try {
+        const measured = await measureSavedChapter(owner, chapter.bookId, signal);
+        if (measured) result.push(measured);
+      } catch {
+        // A storage error must not take away the link to a saved chapter.
+        result.push(chapter);
+      }
+    }
+  }
+  return sameActor(owner) && !signal?.aborted ? result : [];
+}
+
+async function measureSavedChapter(owner: string, bookId: string, signal?: AbortSignal): Promise<OfflineChapter | undefined> {
+  const d = await db();
+  assertActor(owner);
+  signal?.throwIfAborted();
+  // Read the current copy and update only its metadata in one transaction. A concurrent delete,
+  // re-download or reading-position change cannot be overwritten by an older list snapshot.
+  const tx = d.transaction(['chapters', 'pages'], 'readwrite');
+  let measured: OfflineChapter | undefined;
+  try {
+    const chapters = tx.objectStore('chapters');
+    const chapter: OfflineChapter | undefined = await chapters.get(chapterKey(bookId, owner));
+    if (chapter && !chapter.sizeMeasured) {
+      let totalBytes = 0;
+      const pages = tx.objectStore('pages');
+      for (const page of chapter.pages) {
+        assertActor(owner);
+        signal?.throwIfAborted();
+        const blob: Blob | undefined = await pages.get(pageKey(bookId, page.number, owner));
+        totalBytes += blob?.size ?? 0;
+      }
+      assertActor(owner);
+      signal?.throwIfAborted();
+      measured = { ...chapter, totalBytes, sizeMeasured: true };
+      await chapters.put(measured);
+    }
+    assertActor(owner);
+    signal?.throwIfAborted();
+    await tx.done;
+    return measured ?? chapter;
+  } catch (error) {
+    try { tx.abort(); } catch { /* already finished */ }
+    await tx.done.catch(() => {});
+    // At quota, the size we just read is still usable even if it could not be cached.
+    if (measured && sameActor(owner) && !signal?.aborted) return measured;
+    throw error;
+  }
+}
+
+// Keep progress, page corrections, and report acknowledgements from overwriting one another across tabs.
+async function updateChapter(owner: string, bookId: string, change: (current: OfflineChapter) => OfflineChapter | undefined) {
+  const d = await db();
+  assertActor(owner);
+  const tx = d.transaction('chapters', 'readwrite');
+  try {
+    const current: OfflineChapter | undefined = await tx.store.get(chapterKey(bookId, owner));
+    assertActor(owner);
+    const next = current && change(current);
+    if (next) { await tx.store.put(next); assertActor(owner); }
+    await tx.done;
+  } catch (error) {
+    try { tx.abort(); } catch { /* already finished */ }
+    await tx.done.catch(() => {});
+    throw error;
+  }
+}
+
 /**
  * Remember where the reader is in a downloaded chapter.
  *
@@ -217,14 +304,11 @@ export async function listDownloads(expectedOwnerId?:string|null): Promise<Offli
 export async function noteOfflineProgress(bookId: string, page: number, completed: boolean,expectedOwnerId?:string|null): Promise<void> {
   const actor=actorOf(expectedOwnerId);if(!sameActor(actor))return;
   try {
-    const d = await db();
-    const key = chapterKey(bookId,actor);
-    const rec = (await d.get('chapters', key)) as OfflineChapter | undefined;
-    if (!rec || !sameActor(actor)) return;
-    // A late write must not rewind a newer one. Progress pings are debounced and can land out of order.
     const at = Date.now();
-    if (rec.lastPageAt != null && at < rec.lastPageAt) return;
-    await d.put('chapters', { ...rec, lastPage: page, lastPageAt: at, lastCompleted: completed });
+    await updateChapter(actor, bookId, rec => {
+      if (rec.lastPageAt != null && at < rec.lastPageAt) return;
+      return { ...rec, lastPage: page, lastPageAt: at, lastCompleted: completed };
+    });
   } catch { /* a convenience, never a blocker */ }
 }
 
@@ -241,14 +325,9 @@ export async function noteOfflineProgress(bookId: string, page: number, complete
 export async function setOfflinePageJunk(bookId: string, pageNumber: number, junk: boolean,expectedOwnerId?:string|null): Promise<void> {
   const actor=actorOf(expectedOwnerId);if(!sameActor(actor))return;
   try {
-    const d = await db();
-    const key = chapterKey(bookId,actor);
-    const rec = (await d.get('chapters', key)) as OfflineChapter | undefined;
-    if (!rec || !sameActor(actor)) return;   // not downloaded: the server copy is the only one, and it is already updated
-    await d.put('chapters', {
-      ...rec,
-      pages: rec.pages.map((p) => (p.number === pageNumber ? { ...p, junk } : p)),
-    });
+    await updateChapter(actor, bookId, rec => ({
+      ...rec, pages: rec.pages.map(p => p.number === pageNumber ? { ...p, junk } : p),
+    }));
   } catch { /* the server still has the decision; this is the local mirror */ }
 }
 
@@ -260,11 +339,9 @@ export async function setOfflinePageJunk(bookId: string, pageNumber: number, jun
 export async function setOfflineSpreadMarks(bookId: string, marks: ReadonlyMap<number, 'join' | 'split'>,expectedOwnerId?:string|null): Promise<void> {
   const actor=actorOf(expectedOwnerId);if(!sameActor(actor))return;
   try {
-    const d = await db();
-    const key = chapterKey(bookId,actor);
-    const rec = (await d.get('chapters', key)) as OfflineChapter | undefined;
-    if (!rec || !sameActor(actor)) return;
-    await d.put('chapters', { ...rec, pages: rec.pages.map((p) => ({ ...p, mark: marks.get(p.number) })) });
+    await updateChapter(actor, bookId, rec => ({
+      ...rec, pages: rec.pages.map(p => ({ ...p, mark: marks.get(p.number) })),
+    }));
   } catch { /* the server still has them; this is the local mirror */ }
 }
 
@@ -277,9 +354,7 @@ export async function setOfflineSpreadMarks(bookId: string, marks: ReadonlyMap<n
 export async function listSeriesDownloads(seriesId: string,expectedOwnerId?:string|null): Promise<OfflineChapter[]> {
   const actor=actorOf(expectedOwnerId),all = await listDownloads(actor);
   if(!sameActor(actor))return [];
-  return all
-    .filter((c) => c.seriesId === seriesId)
-    .sort((a, b) => (parseFloat(a.number) || 0) - (parseFloat(b.number) || 0) || a.savedAt - b.savedAt);
+  return orderOfflineChapters(all.filter((c) => c.seriesId === seriesId));
 }
 
 export async function getOfflineChapter(bookId: string,expectedOwnerId?:string|null): Promise<OfflineChapter | undefined> {
@@ -298,42 +373,121 @@ export async function getPageBlob(bookId: string, n: number,expectedOwnerId?:str
   } catch { return undefined; }
 }
 
-const activeDownloads=new Map<string,Promise<OfflineChapter>>();
-export async function downloadChapter(
-  bookId: string,
-  onProgress?: (done: number, total: number) => void,
-  expectedOwnerId?:string|null,
-): Promise<OfflineChapter> {
-  const actor=actorOf(expectedOwnerId);assertActor(actor);
-  const key=chapterKey(bookId,actor),existing=activeDownloads.get(key);if(existing)return existing;
-  const pending=saveChapter(bookId,actor,onProgress).finally(()=>{if(activeDownloads.get(key)===pending)activeDownloads.delete(key);});
-  activeDownloads.set(key,pending);return pending;
+// received counts payload bytes across this chapter. Pages count only after their local write finishes.
+type PageProgress = (done: number, total: number, received: number) => void;
+export interface StagedChapter {
+  manifest: DownloadManifest;
+  readPage: () => Promise<Blob>;
 }
-async function saveChapter(bookId:string,actor:string,onProgress?: (done:number,total:number)=>void):Promise<OfflineChapter>{
-  const d=await db();assertActor(actor);
-  const manifest = await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`,{expectedOwnerId:actor});
+const activeDownloads = new Map<string, { pending: Promise<OfflineChapter>; listeners: Set<PageProgress>; attemptId?: string }>();
+
+function stagedPrefix(book: string, owner: string, attempt: string) {
+  return `${owner}:${book}:pending:${attempt}:`;
+}
+function stagedRange(prefix: string) {
+  // All staged page keys end in a decimal page number. Neighboring chapters and attempts remain outside the range.
+  return IDBKeyRange.bound(prefix + '0', prefix + '9\uffff');
+}
+export async function clearOfflineAttempt(bookId: string, owner: string, attemptId: string): Promise<void> {
+  assertActor(owner);
+  const d = await db();
+  assertActor(owner);
+  await d.delete('pages', stagedRange(stagedPrefix(bookId, owner, attemptId)));
+}
+
+const reporting = new Map<string, Promise<void>>();
+async function sendDownloadReport(chapter: OfflineChapter): Promise<void> {
+  const token = chapter.pendingDownloadReport;
+  if (!token || !sameActor(chapter.userId) || !serverReachableHint()) return;
+  const existing = reporting.get(token);
+  if (existing) return existing;
+  const send = async () => {
+    const live = await getOfflineChapter(chapter.bookId, chapter.userId);
+    if (!live || live.pendingDownloadReport !== token) return;
+    await api('/api/downloads', { expectedOwnerId: chapter.userId, json: {
+      bookId: live.bookId, seriesId: live.seriesId, deviceId: deviceId(), status: 'complete',
+      pageCount: live.pageCount, bytes: live.totalBytes,
+    } });
+    await updateChapter(chapter.userId, chapter.bookId, current => {
+      if (current.pendingDownloadReport !== token) return;
+      delete current.pendingDownloadReport;
+      return current;
+    });
+  };
+  // Foreground and reconnect notifications may race in one tab or across tabs. A failed
+  // report retains its token. Server writes are idempotent if a tab exits between POST and acknowledgement.
+  const promise = (globalThis.navigator?.locks
+    ? navigator.locks.request('uchiyomi-offline-report-' + token, send)
+    : send()).catch(() => {}).finally(() => reporting.delete(token));
+  reporting.set(token, promise);
+  return promise;
+}
+
+export async function flushOfflineDownloadReports(owner: string): Promise<void> {
+  if (!sameActor(owner) || !serverReachableHint()) return;
+  for (const chapter of await listDownloads(owner)) {
+    if (!sameActor(owner)) return;
+    if (chapter.pendingDownloadReport) await sendDownloadReport(chapter);
+  }
+}
+
+export async function downloadChapter(
+  bookId: string, onProgress?: PageProgress, expectedOwnerId?: string | null, staged?: StagedChapter, attemptId?: string, signal?: AbortSignal,
+): Promise<OfflineChapter> {
+  const actor = actorOf(expectedOwnerId);
   assertActor(actor);
-  const dev = deviceId();
-  await api('/api/downloads', {
-    expectedOwnerId:actor,
-    json: { bookId, seriesId: manifest.seriesId, deviceId: dev, status: 'downloading', pageCount: manifest.pageCount, bytes: manifest.totalBytes },
+  const key = chapterKey(bookId, actor);
+  let active = activeDownloads.get(key);
+  if (!active) {
+    const listeners = new Set<PageProgress>();
+    const pending = saveChapter(bookId, actor, (done, total, received) => listeners.forEach(fn => fn(done, total, received)), staged, attemptId, signal)
+      .finally(() => activeDownloads.delete(key));
+    active = { pending, listeners, attemptId };
+    activeDownloads.set(key, active);
+  } else if (attemptId && attemptId !== active.attemptId) {
+    // A resumed queue entry can join a copy that Smart Offline has already started in this tab.
+    await clearOfflineAttempt(bookId, actor, attemptId);
+    assertActor(actor);
+  }
+  if (onProgress) active.listeners.add(onProgress);
+  return active.pending;
+}
+
+async function saveChapter(bookId: string, actor: string, onProgress: PageProgress, source?: StagedChapter, attemptId?: string, signal?: AbortSignal): Promise<OfflineChapter> {
+  const d = await db();
+  assertActor(actor);
+  const prefix = stagedPrefix(bookId, actor, attemptId ?? crypto.randomUUID());
+  const range = stagedRange(prefix);
+  if (attemptId) { await d.delete('pages', range); assertActor(actor); }
+  const manifest = source?.manifest ?? await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`, { expectedOwnerId: actor, signal });
+  assertActor(actor);
+  const report = (status: 'downloading' | 'complete', bytes: number) => api('/api/downloads', {
+    expectedOwnerId: actor, signal,
+    json: { bookId, seriesId: manifest.seriesId, deviceId: deviceId(), status, pageCount: manifest.pageCount, bytes },
   }).catch(() => {});
+  if (!source) await report('downloading', manifest.totalBytes);
 
   assertActor(actor);
   let done = 0;
-  const attempt=crypto.randomUUID();
-  const staged=(number:number)=>`${actor}:${bookId}:pending:${attempt}:${number}`;
-  const cleanup=async()=>{for(let n=0;n<done;n++)await d.delete('pages',staged(manifest.pages[n].number)).catch(()=>{});};
+  let received = 0;
+  const staged = (number: number) => prefix + number;
+  // If the account changes, cleanup may still discard the partial bytes this exact attempt wrote for its owner.
+  const cleanup = () => d.delete('pages', range).catch(() => {});
   try {
+    onProgress(0, manifest.pages.length, 0);
     for (const p of manifest.pages) {
       assertActor(actor);
-      const res = await apiResponse(p.url,{expectedOwnerId:actor});
-      const blob = await res.blob();
+      signal?.throwIfAborted();
+      const blob = source ? await source.readPage() : await readNetworkPage(p.url, actor, size => {
+        onProgress(done, manifest.pages.length, received + size);
+      }, signal);
+      signal?.throwIfAborted();
       assertActor(actor);
       await d.put('pages', blob, staged(p.number));
       done++;
       assertActor(actor);
-      onProgress?.(done, manifest.pages.length);
+      received += blob.size;
+      onProgress(done, manifest.pages.length, received);
     }
   } catch (e) {
     // Take the half-download with us. The `chapters` record below is the ONLY index of what is stored, and it
@@ -356,8 +510,10 @@ async function saveChapter(bookId:string,actor:string,onProgress?: (done:number,
     number: manifest.number,
     pageCount: manifest.pageCount,
     readingDirection: manifest.readingDirection,
-    totalBytes: manifest.totalBytes,
+    totalBytes: received,
+    sizeMeasured: true,
     savedAt: Date.now(),
+    ...(source ? { pendingDownloadReport: crypto.randomUUID() } : {}),
     // ⚠️ `missing` is copied beside `junk` or the offline reader loses it: this record is what the reader
     // consults BEFORE the server for a downloaded chapter, so a flag that only lives in the manifest is a
     // flag the reader never sees. Reintroduce by dropping `missing` here: a chapter saved short, downloaded,
@@ -377,17 +533,36 @@ async function saveChapter(bookId:string,actor:string,onProgress?: (done:number,
         await tx.objectStore('pages').put(blob,pageKey(bookId,p.number,actor));
         await tx.objectStore('pages').delete(staged(p.number));
       }
-      assertActor(actor);await tx.objectStore('chapters').put(meta);await tx.done;
+      assertActor(actor);await tx.objectStore('chapters').put(meta);assertActor(actor);await tx.done;
     }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
   }catch(error){await cleanup();throw error;}
   invalidateDownloadedSeries();
   assertActor(actor);
-  await api('/api/downloads', {
-    expectedOwnerId:actor,
-    json: { bookId, seriesId: manifest.seriesId, deviceId: dev, status: 'complete', pageCount: manifest.pageCount, bytes: manifest.totalBytes },
-  }).catch(() => {});
+  // A staged file must be readable even if the device returned in Airplane Mode.
+  if (!source) await report('complete', meta.totalBytes);
+  else void sendDownloadReport(meta);
   assertActor(actor);
   return meta;
+}
+
+async function readNetworkPage(url: string, owner: string, onBytes: (received: number) => void, signal?: AbortSignal) {
+  const response = await apiResponse(url, { expectedOwnerId: owner, signal });
+  if (!response.body || typeof TransformStream === 'undefined') return response.blob();
+  let received = 0;
+  let lastUpdate = performance.now();
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      assertActor(owner);
+      received += chunk.byteLength;
+      const now = performance.now();
+      if (now - lastUpdate >= 250) {
+        onBytes(received);
+        lastUpdate = now;
+      }
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { headers: response.headers }).blob();
 }
 
 export async function deleteDownload(bookId: string,expectedOwnerId?:string|null): Promise<void> {

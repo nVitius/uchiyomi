@@ -6,7 +6,7 @@ This experimental source beta integrates the SwiftUI/WKWebView client from [PR #
 
 ## Compatible server
 
-Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native background downloads, native push and App Store distribution are outside this candidate.
+Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native push and App Store distribution are outside this candidate.
 
 `npm --prefix web run build` generates public `/mobile-assets.json` with native protocol **2**, offline database schema **2**, the web version, static files, byte sizes, hashes and deterministic build identity. A missing manifest returns JSON 404, never the HTML fallback. Both the BFF and split nginx static server support this route.
 
@@ -74,7 +74,8 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Download chapters using the existing offline controls. Wait for completion before disconnecting.
+3. Tap **Offline** on a series to save chapters. Tap it again to see progress. Once the Offline page shows **Downloading now**, iOS can continue the submitted transfers when you lock the phone or switch apps. On return, Uchiyomi prepares completed chapters for the reader, even without a connection. With an older server or wrapper, keep the app open while saving.
+   If a transfer stops, open **Offline** and choose **Retry remaining**. Swiping the app away can cancel outstanding iOS transfers.
 4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
 
 Safari/PWA downloads live in separate storage. An expired offline identity or sign-out requires online sign-in again. Removing the app or its website data can remove local downloads; the server remains the durable library copy.
@@ -90,6 +91,12 @@ Compatible wrappers render navigation in the Duo's native side rail whenever iOS
 The platform-independent `NavigationTransport` contract keeps routing and account checks in the web app; only the iOS adapter knows WebKit. Its optional navigation capability is version 2, separate from the unchanged cache protocol and offline schema. The host validates origin, main frame, document/session identity, revisions, fixed action IDs and image dimensions before acknowledging a presentation. Until that acknowledgement, or after a disconnect/reset, web navigation remains available. The live system side/bottom hint starts or retires navigation sessions when the available toolbar edge changes; the native handler independently rejects navigation messages when no side rail is available. Older wrappers/frontends retain the existing web side/bottom layout hint. Browsers and PWAs keep their web navigation. Folding, rotation and safe-area behaviour on a physical Duo remain device acceptance checks.
 
 On a full launch or server selection, the app checks the manifest. Changed assets are staged separately, hash-checked, and activated atomically only after the complete inventory is verified again. Foreground resume does not replace the interface mid-chapter. A compatible previous generation remains available if downloading fails or the new interface cannot acknowledge startup. A reachable server declaring an incompatible protocol/schema cannot be used through a saved older frontend. That refusal is stored across cache instances and app restarts, blocks manual Restore too, and clears only after a validated compatible server manifest. Normal offline fallback remains available when no incompatibility has been recorded. Offline launch revalidates the saved inventory and hashes too.
+
+## Lock Screen download progress
+
+Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. It shows a byte total when the server supplies the lengths for all transfers. The display updates when iOS delivers progress, which may be less frequent while the phone is locked. The reader imports transferred chapters into its offline library when it runs again.
+
+The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.
 
 ## Native privacy and uploads
 
@@ -117,6 +124,7 @@ Record the IPA checksum, build number and effective signing identity with these 
 - Disable connectivity, force-quit and cold-launch. Read both chapters, change position, restart the app and reboot the phone; verify pages and position remain.
 - Reconnect and verify progress reaches the same server account. Interrupt/retry a download and image-chapter upload; completed data must remain intact.
 - Switch between two accounts on one server, including private content and age restrictions. Delayed old-account requests must not display or modify the replacement account. Repeat with two servers whose chapter IDs overlap.
+- Queue two unopened chapters, wait for the transfer to start, then lock the phone. Disable networking before reopening the app and check every page of both chapters. Repeat by switching apps.
 - Test rotation, background/foreground, external links and public share URLs.
 - Install a higher-numbered candidate **in place**, without uninstalling. Keep downloaded pages, server profiles, session and a distinct unsynced offline position.
 - Exercise a frontend update, failed/interrupted preparation and recovery; downloaded chapters and owner-scoped outbox remain. An older protocol-1 UI must never become the fallback.
