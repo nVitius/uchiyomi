@@ -1,0 +1,45 @@
+## ADDED Requirements
+
+### Requirement: Browse saved copies in Library
+Library SHALL offer an On this device collection on clients supporting local downloads and SHALL keep server Downloads permission-gated.
+
+#### Scenario: A reader filters saved series
+- **WHEN** a signed-in reader selects On this device and types a title
+- **THEN** the shared Library layout shows matching saved series belonging to that account only
+- **AND** distinct series with the same title remain separate
+
+#### Scenario: Artwork is unavailable
+- **WHEN** a saved series has no cached thumbnail and the server is unavailable
+- **THEN** a saved page can supply its artwork without waiting for the server
+
+### Requirement: Resume reading local chapters
+A device series SHALL show saved chapters in the reader's preferred display order, their saved progress and a reading action based on the local reading sequence.
+
+#### Scenario: A series is partially read
+- **WHEN** the reader reopens a series with a partially read chapter
+- **THEN** Continue opens its saved page and chapter navigation uses the local sequence
+- **AND** opening the series from the reader leads to its device detail
+
+#### Scenario: A reader returns to the collection
+- **WHEN** the reader has unfinished saved series
+- **THEN** Keep reading presents the most recently read ones first
+
+### Requirement: Enter Library automatically offline
+A cold offline launch with a valid saved identity SHALL open the local collection. Existing direct reader and download manager links SHALL remain usable offline.
+
+#### Scenario: Open the installed app before ever visiting Library online
+- **WHEN** the installed web client or the native host starts at Home without connectivity and a valid offline identity exists
+- **THEN** it displays the device collection without requiring a server Library response
+- **AND** the saved chapters and Manage downloads are reachable
+
+#### Scenario: No valid identity remains
+- **WHEN** the prior reader has signed out or the offline grace has expired
+- **THEN** no saved series or reader links are exposed before sign-in
+
+#### Scenario: Older native host
+- **WHEN** the native navigation bridge has no offline Library capability
+- **THEN** the existing Offline destination remains usable and the manager links back to the device collection
+
+#### Scenario: Reconnect during browsing
+- **WHEN** the same reader regains connectivity while browsing On this device
+- **THEN** the online tabs return while the current local selection is preserved
