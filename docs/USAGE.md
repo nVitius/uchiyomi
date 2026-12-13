@@ -4135,6 +4135,20 @@ chapter. Each row shows the saved page or **Finished** where available.
 Chapter sizes count saved images. Earlier downloads may take a moment to measure. The storage bar
 estimates how much more this site can store. Your device may have a different amount of free space.
 
+Use **Offline** to pause or resume a batch, cancel its remaining transfers, or retry a failure.
+Saved chapters stay readable. A paused chapter may restart its transfer on resume. Paused batches
+stay paused through a restart or favorites sync. A future sync may save an unread favorite again
+after you cancel the batch or delete its copies.
+
+Sort saved series by the latest save, size or title. Tap **Manage** to select series, individual
+chapters or all finished chapters and review the count before deleting copies from this device.
+
+Under **Profile → Settings → This device → Remove finished chapters**, choose **After reading**,
+**After 24 hours** or **After 7 days** to clear copies automatically. The default is **Never**.
+This applies to chapters finished after you enable it, for this account on this device. The app
+waits until you leave the reader and can check that progress has synced and the server still
+has the chapter. Offline copies stay available until then.
+
 A partial chapter is saved offline with the same page positions as the server copy. Its placeholder page
 and retry caption remain visible offline, so a missing page is never mistaken for a shorter,
 complete chapter; syncing again after the server heals it replaces the placeholder.

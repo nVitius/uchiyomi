@@ -648,6 +648,7 @@ test('pause aborts an active page, survives a restart, and resume keeps committe
   let paused = false;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.startsWith('/api/offline/plan?')) return Response.json({ content: [{ bookId: 'pause-next', seriesId: series }] });
     if (url.endsWith('/download-manifest')) return manifest(url.split('/')[3]);
     if (url === '/api/downloads') return Response.json({});
     const book = url.split('/')[2];
@@ -673,6 +674,8 @@ test('pause aborts an active page, survives a restart, and resume keeps committe
   assert.equal(await getOfflineChapter('pause-next', reader), undefined);
   stop();
   stop = startOfflineWorker(reader);
+  assert.equal(await runSmartOffline(5), 0);
+  assert.equal(await getOfflineChapter('pause-next', reader), undefined);
   await controlOfflineJob(reader, batch.id, 'resume');
   await t.waitFor(async () => assert.equal((await batches()).length, 0));
   assert.deepEqual(pages, ['pause-done', 'pause-next', 'pause-next']);
