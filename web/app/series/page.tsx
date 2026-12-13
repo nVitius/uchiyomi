@@ -14,6 +14,7 @@ import { Book, EditionRow, Ghost, Listing, Page, Series, VersionCopy, Versions }
 import { bookCountText, chapterLabel, chapterName, isVolumeName, languageName, relativeTime, relativeTimeShort } from '@/lib/format';
 import { listDownloads, deleteDownload } from '@/lib/downloads';
 import { queueOfflineChapters, useOfflineJobs } from '@/lib/offlineJobs';
+import { OfflineSelectionSheet } from '@/components/OfflineSelectionSheet';
 import { offlineSavedCount } from '@/components/OfflineJobProgress';
 import { applyCover, clearCover } from '@/lib/theme';
 import { Img, Backdrop, SectionTitle, useWideViewport } from '@/components/ui';
@@ -828,6 +829,8 @@ function SeriesInner() {
     queryFn: async () => (await listDownloads(ownerId)).filter(chapter => chapter.seriesId === id).map(chapter => chapter.bookId),
   });
   const downloaded = useMemo(() => new Set(savedBookIds), [savedBookIds]);
+  const [choosingOffline, setChoosingOffline] = useState(false);
+  useEffect(() => { setChoosingOffline(false); }, [id, ownerId]);
   const [showSummary, setShowSummary] = useState(false);
   // Ghost rows: the chapters the sources list that this server lacks. Per device, default on, because
   // "there are 12 more of these" is the news this page exists to carry; off is for a phone that only ever
@@ -1353,11 +1356,11 @@ function SeriesInner() {
     for (const k of [['series-books', id], ['series-listing', id], ['series', id], ['home'], ['library'], ['collection']]) qc.invalidateQueries({ queryKey: k });
   };
 
-  const downloadAll = async () => {
-    if (!books) return;
-    const todo = books.content.filter(book => !book.pruned && !downloaded.has(book.id));
-    if (!todo.length) { toast(tr('Everything is already saved offline'), 'success'); return; }
-    await saveOffline(todo.map(book => book.id));
+  const openOfflinePicker = () => setChoosingOffline(true);
+  const pickChapters = () => {
+    setChoosingOffline(false);
+    setSelecting(true);
+    requestAnimationFrame(() => chaptersTop.current?.scrollIntoView({ block: 'start' }));
   };
 
   // ---- select mode -------------------------------------------------------------------------------
@@ -1861,9 +1864,7 @@ function SeriesInner() {
       {/* Four keys, or three where there is nothing to save offline. Equal widths, whatever their number. */}
       <div data-series-keys className="mt-0.5 grid auto-cols-fr grid-flow-col gap-1.5">
         <FavouriteKey on={fav} pops={favPops} onToggle={toggleFav} />
-        {/* "Save all offline", not "Download all": this copies to THIS DEVICE; the server side is Fetch (☁). Never on
-            Uchiyomi Desktop, where this device IS the server (lib/desktop.ts). The key's word is "Offline", its name the
-            whole action. */}
+        {/* Show progress while saving. Idle opens the chapter picker for this device. */}
         {offlineKeyShown({ nothingYet, desktop: isDesktop() }) && (
           <SeriesKey icon={offlineTotal > 0
             ? <span aria-hidden className="flex h-6 max-w-full flex-col items-center justify-center tabular-nums">
@@ -1874,9 +1875,10 @@ function SeriesInner() {
               </span>
             : <IcDownload width={20} height={20} aria-hidden />}
             label={tr('Offline')}
-            name={offlineTotal > 0 ? [tr('View offline downloads'), offlineSavedCount(offlineSaved, offlineTotal), pageProgress].filter(Boolean).join(' ') : tr('Save all offline')}
-            disabled={offlineTotal === 0 && !books}
-            onClick={offlineTotal > 0 ? showOfflineDownloads : downloadAll} />
+            name={offlineTotal > 0 ? [tr('View offline downloads'), offlineSavedCount(offlineSaved, offlineTotal), pageProgress].filter(Boolean).join(' ') : tr('Choose chapters to save offline')}
+            attrs={offlineTotal > 0 ? undefined : { 'aria-haspopup': 'dialog' }}
+            disabled={offlineTotal === 0 && (!books || !savedBookIds)}
+            onClick={offlineTotal > 0 ? showOfflineDownloads : openOfflinePicker} />
         )}
         <SeriesKey icon={<IcListAdd />} label={tr('List')} title={tr('Add to list')} onClick={() => setCollecting(true)}
           attrs={{ 'aria-haspopup': 'dialog' }} />
@@ -2349,6 +2351,10 @@ function SeriesInner() {
       {editChapter && (
         <ChapterEditModal book={editChapter} onClose={() => setEditChapter(null)}
           onSaved={() => { for (const k of [['series-books', id], ['series', id], ['home']]) qc.invalidateQueries({ queryKey: k }); }} />
+      )}
+      {choosingOffline && books && (
+        <OfflineSelectionSheet title={title} books={books.content} reading={reading} saved={downloaded} queued={queuedBookIds}
+          onSave={saveOffline} onManual={pickChapters} onClose={() => setChoosingOffline(false)} />
       )}
       {collecting && <CollectionSheet seriesId={id} onClose={() => setCollecting(false)} />}
       {addingLang && series && (

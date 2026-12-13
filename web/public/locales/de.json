@@ -2,7 +2,7 @@
   "_meta": {
     "language": "de",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4874
+    "strings": 4884
   },
   "1 check found something": "1 Prüfung hat etwas gefunden",
   "1 member": "1 Mitglied",
@@ -778,6 +778,16 @@
   "Remove from this device": "Von diesem Gerät entfernen",
   "Replace": "Ersetzen",
   "Replace…": "Ersetzen…",
+  "Choose chapters to save offline": "Kapitel zum Offline-Speichern auswählen",
+  "Next {n}": "Nächste {n}",
+  "All unread": "Alle ungelesenen",
+  "All chapters": "Alle Kapitel",
+  "Number of chapters": "Kapitelanzahl",
+  "Enter a positive whole number": "Gib eine positive ganze Zahl ein",
+  "Starting with {chapter}": "Ab {chapter}",
+  "Nothing to save in this selection": "In dieser Auswahl gibt es nichts zu speichern",
+  "Save 1 chapter": "1 Kapitel speichern",
+  "Save {n} chapters": "{n} Kapitel speichern",
   "Save all offline": "Alles offline speichern",
   "Saved {n} chapters offline": "{n} Kapitel offline gespeichert",
   "Saving {n} chapters offline…": "{n} Kapitel werden offline gespeichert…",
