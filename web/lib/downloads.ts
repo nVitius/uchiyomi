@@ -202,7 +202,6 @@ export function peekDownloadedSeriesIds(): Set<string> | null {
 /** Called by every write below. Reintroduce by dropping a call: the badges lie until the tab is reloaded. */
 export function invalidateDownloadedSeries(): void {
   seriesIdCache = null;
-  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('uchiyomi-offline-chapters-changed'));
   if (seriesIdRead) { stale.add(seriesIdRead); seriesIdRead = null; }
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('uchiyomi-offline-chapters-changed'));
 }
