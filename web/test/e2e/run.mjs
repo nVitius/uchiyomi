@@ -558,18 +558,18 @@ try {
     console.log('\n  offline reading, whole network cut');
     await page.goto(`${BASE}/downloads`, { waitUntil: 'networkidle2', timeout: 60000 });
     await sleep(2500);
-    const saved = await page.evaluate(() =>
-      [...document.querySelectorAll('a[href*="/reader"]')].map((a) => a.getAttribute('href')));
-    if (saved.length < 2) console.log('    [ .. ] nothing downloaded, skipping');
+    const shortcut = await page.$('[data-offline-series] a[data-offline-continue]');
+    if (!shortcut) bad('a collapsed saved series has no reading shortcut');
     else {
       await holdOffline(true);
       try {
-        const tapped = await page.evaluate((h) => {
-          const a = [...document.querySelectorAll('a')].find((x) => x.getAttribute('href') === h);
-          if (!a) return false;
-          a.click();
+        const tapped = await shortcut.evaluate(link => {
+          const series = link.closest('[data-offline-series]');
+          if (!series.querySelector('ul[hidden]') ||
+              ![...series.querySelectorAll('ul a')].some(row => row.href === link.href)) return false;
+          link.click();
           return true;
-        }, saved[Math.floor(saved.length / 2)]);
+        });
         if (!tapped) bad('could not tap a downloaded chapter');
         else {
           await sleep(9000);
@@ -632,7 +632,7 @@ try {
       const home = await page.evaluate(() => ({
         signedOut: !!document.querySelector('input[type=password]'),
         path: location.pathname,
-        readerLinks: document.querySelectorAll('a[href*="/reader"]').length,
+        readerLinks: document.querySelectorAll('[data-offline-series] ul a[href*="/reader"]').length,
         pointer: !!document.querySelector('[data-server-downloads-pointer]'),
       }));
       page.off('request', countJobs);
