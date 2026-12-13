@@ -4,6 +4,9 @@ import Link from 'next/link';
 import { getCurrentUser } from '@/lib/api';
 import { controlOfflineJob, dismissOfflineJob, retryOfflineJob, useOfflineJobs } from '@/lib/offlineJobs';
 import { OfflineJobProgress } from '@/components/OfflineJobProgress';
+import { chapterOrderAsc } from '@/lib/chapterOrder';
+import { offlineContinue, offlineProgress, orderOfflineChapters } from '@/lib/offlineReading';
+import { readerHref } from '@/lib/healthLinks';
 import { OfflineStorageMeter } from '@/components/OfflineStorageMeter';
 import { listDownloadsWithSizes, deleteDownload, deleteSeriesDownloads, clearAllDownloads, storageEstimate, OfflineChapter } from '@/lib/downloads';
 import { OfflineCover } from '@/components/OfflineCover';
@@ -150,6 +153,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
     return acc;
   }, {});
   const totalBytes = savedSize(items);
+  const ascending = chapterOrderAsc(user?.settings);
   // The server's covers only while it answers this account; else the saved pages (components/OfflineCover.tsx).
   const coverOnline = online && status === 'authed';
 
@@ -200,12 +204,11 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           cta={/* no cta offline: it points at the library, which is built entirely from the server */
             online ? { href: '/library', label: tr('Browse library') } : undefined} />
       ) : (
-        // One card per series, side by side on a wide screen (.board), each with its cover. Every chapter is ONE link to
-        // the reader: the browser walk counts them and clicks one by its address offline (e2e/run.mjs).
         <div className="board px-5 pt-4 lg:px-0" data-offline-series-list>
           {Object.entries(groups).map(([seriesId, chapters]) => {
             const title = chapters[0].seriesTitle;
             const seriesBytes = savedSize(chapters);
+            const reading = offlineContinue(chapters);
             const expanded = expandedSeries.has(seriesId);
             const listId = `offline-chapters-${seriesId}`;
             return (
@@ -231,22 +234,39 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
                     <IcTrash width={14} height={14} />
                   </button>
                 </div>
+                {reading && (
+                  <Link href={readerHref(reading.bookId)} data-offline-continue
+                    aria-label={[title, reading.label, reading.caption].filter(Boolean).join(' · ')}
+                    className="mx-3 mb-3 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent hover:bg-accent/20">
+                    <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
+                      <IcPlay aria-hidden width={14} height={14} className="shrink-0" />
+                      <span className="truncate">{reading.label}</span>
+                    </span>
+                    {reading.caption && <span className="truncate text-fog-400">{reading.caption}</span>}
+                  </Link>
+                )}
                 <ul id={listId} hidden={!expanded} className="divide-y divide-ink-800/70 border-t border-ink-800/70">
-                  {chapters.map((c) => (
-                    <li key={c.bookId} className="flex items-center gap-2 px-2 py-1.5">
-                      <Link href={`/reader/?book=${c.bookId}`} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-white/[0.04]">
-                        <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent"><IcPlay width={14} height={14} /></span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm text-fog-100">{c.title}</span>
-                          <span className="block text-2xs text-fog-500">{c.pageCount === 1 ? tr('1 page') : tr('{n} pages', { n: c.pageCount })}
-                            {hasSize(c) && <> · {bytes(c.totalBytes)}</>}</span>
-                        </span>
-                      </Link>
-                      <button onClick={() => remove(c.bookId)} className="btn-key w-8 shrink-0 px-0" aria-label={tr('Delete')} title={tr('Delete')}>
-                        <IcTrash width={14} height={14} />
-                      </button>
-                    </li>
-                  ))}
+                  {orderOfflineChapters(chapters, ascending).map((c) => {
+                    const progress = offlineProgress(c);
+                    return (
+                      <li key={c.bookId} className="flex items-center gap-2 px-2 py-1.5">
+                        <Link href={readerHref(c.bookId)} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-white/[0.04]">
+                          <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent"><IcPlay width={14} height={14} /></span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm text-fog-100">{c.title}</span>
+                            <span className="block text-2xs text-fog-500">
+                              {progress ? <span className="text-fog-300">{progress}</span>
+                                : c.pageCount === 1 ? tr('1 page') : tr('{n} pages', { n: c.pageCount })}
+                              {hasSize(c) && <> · {bytes(c.totalBytes)}</>}
+                            </span>
+                          </span>
+                        </Link>
+                        <button onClick={() => remove(c.bookId)} className="btn-key w-8 shrink-0 px-0" aria-label={tr('Delete')} title={tr('Delete')}>
+                          <IcTrash width={14} height={14} />
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               </section>
             );

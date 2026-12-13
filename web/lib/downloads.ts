@@ -3,6 +3,7 @@ import { openDB, IDBPDatabase } from 'idb';
 import { usesNativeCache } from './native';
 import { serverReachableHint } from './desktop';
 import { api, apiResponse, ApiError, getCurrentUser } from './api';
+import { orderOfflineChapters } from './offlineReading';
 import { DownloadManifest } from './types';
 import { deviceId } from './device';
 
@@ -353,9 +354,7 @@ export async function setOfflineSpreadMarks(bookId: string, marks: ReadonlyMap<n
 export async function listSeriesDownloads(seriesId: string,expectedOwnerId?:string|null): Promise<OfflineChapter[]> {
   const actor=actorOf(expectedOwnerId),all = await listDownloads(actor);
   if(!sameActor(actor))return [];
-  return all
-    .filter((c) => c.seriesId === seriesId)
-    .sort((a, b) => (parseFloat(a.number) || 0) - (parseFloat(b.number) || 0) || a.savedAt - b.savedAt);
+  return orderOfflineChapters(all.filter((c) => c.seriesId === seriesId));
 }
 
 export async function getOfflineChapter(bookId: string,expectedOwnerId?:string|null): Promise<OfflineChapter | undefined> {

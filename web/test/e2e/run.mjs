@@ -472,7 +472,7 @@ try {
       await tapVisible(progressButton.asElement());
       await page.waitForSelector('#offline-jobs [data-offline-job]');
       const beforeSave = await page.evaluate(() => ({
-        chapterCount: document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length,
+        chapterCount: document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]').length,
         showsEmptyState: document.body.innerText.includes('No downloads yet'),
       }));
       if (beforeSave.chapterCount || beforeSave.showsEmptyState) bad('an active save with no committed chapters shows the wrong Offline state');
@@ -480,7 +480,7 @@ try {
       phase = 'saving the first chapter';
       releaseFirst();
       await page.waitForFunction(() => document.querySelector('[data-offline-job]')
-        && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length === 1,
+        && document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]').length === 1,
       { timeout: 60000 });
       await shot('phone-offline-download-progress');
       phase = 'opening the initially collapsed series';
@@ -499,7 +499,7 @@ try {
       phase = 'saving the remaining chapters';
       releaseRest();
       await page.waitForFunction(() =>
-        !document.querySelector('[data-offline-job]') && document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]').length >= 2,
+        !document.querySelector('[data-offline-job]') && document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]').length >= 2,
       { timeout: 60000 });
       await waitForDisclosure(true);
       await tapVisible(toggle);
@@ -515,7 +515,7 @@ try {
       await waitForDisclosure(true);
       ok('saved series starts collapsed, stays open as chapters arrive, and reopens with the keyboard after closing');
       saved = await page.evaluate(() =>
-        [...document.querySelectorAll('[data-offline-series-list] a[href*="/reader"]')].map(a => a.getAttribute('href')));
+        [...document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]')].map(a => a.getAttribute('href')));
       ok('saved chapters appeared on the open Offline page as the queue finished');
     } catch (error) {
       bad(`Offline walk failed while ${phase}: ${error.message}`);
@@ -619,21 +619,20 @@ try {
     console.log('\n  offline reading, whole network cut');
     await page.goto(`${BASE}/downloads`, { waitUntil: 'networkidle2', timeout: 60000 });
     await sleep(2500);
-    const saved = await page.evaluate(() =>
-      [...document.querySelectorAll('a[href*="/reader"]')].map((a) => a.getAttribute('href')));
-    if (saved.length < 2) console.log('    [ .. ] nothing downloaded, skipping');
+    const shortcut = await page.$('[data-offline-series] a[data-offline-continue]');
+    if (!shortcut) bad('a collapsed saved series has no reading shortcut');
     else {
       await holdOffline(true);
       try {
-        const href = saved[Math.floor(saved.length / 2)];
-        const selector = await page.evaluate(h => `[data-offline-series] a[href="${CSS.escape(h)}"]`, href);
-        const chapter = await page.$(selector);
-        if (!chapter) bad('could not tap a downloaded chapter');
+        const tapped = await shortcut.evaluate(link => {
+          const series = link.closest('[data-offline-series]');
+          if (!series.querySelector('ul[hidden]') ||
+              ![...series.querySelectorAll('ul a')].some(row => row.href === link.href)) return false;
+          link.click();
+          return true;
+        });
+        if (!tapped) bad('could not tap a downloaded chapter');
         else {
-          const toggle = await chapter.evaluateHandle(a => a.closest('[data-offline-series]').querySelector('button[aria-expanded="false"]'));
-          if (toggle.asElement()) await toggle.asElement().click();
-          await page.waitForSelector(selector, { visible: true });
-          await chapter.click();
           await sleep(9000);
           await revealChrome();
           await shot('offline-hard');
@@ -694,7 +693,7 @@ try {
       const home = await page.evaluate(() => ({
         signedOut: !!document.querySelector('input[type=password]'),
         path: location.pathname,
-        readerLinks: document.querySelectorAll('a[href*="/reader"]').length,
+        readerLinks: document.querySelectorAll('[data-offline-series] ul a[href*="/reader"]').length,
         pointer: !!document.querySelector('[data-server-downloads-pointer]'),
       }));
       page.off('request', countJobs);
