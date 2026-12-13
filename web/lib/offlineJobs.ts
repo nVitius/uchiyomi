@@ -8,7 +8,8 @@ import { batchBytes, type ChapterBytes, DownloadRates } from './offlineDownloadP
 
 export type OfflineFailure = 'storage' | 'network' | 'transfer' | 'device' | 'import';
 type Finished = (result: { id: string; saved: number; total: number; error: OfflineFailure | null }) => void;
-type State = 'queued' | 'saving' | 'transferring' | 'preparing' | 'reconnecting' | 'failed';
+type Control = 'pausing' | 'paused' | 'cancelling';
+type State = Control | 'queued' | 'saving' | 'transferring' | 'preparing' | 'reconnecting' | 'failed';
 export interface OfflineJob {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; bookIds: string[];
   saved: number; state: State; pagesDone: number; pagesTotal: number;
@@ -19,7 +20,7 @@ interface Chapter extends ChapterBytes {
 }
 interface Batch {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; chapters: Chapter[];
-  error: OfflineFailure | null; foreground: boolean;
+  error: OfflineFailure | null; foreground: boolean; control?: Control;
 }
 interface JobsDB extends DBSchema {
   jobs: { key: string; value: Batch; indexes: { owner: string } };
@@ -51,8 +52,8 @@ function summary(batch: Batch, detail?: Detail): OfflineJob {
   return { id: batch.id, ownerId: batch.ownerId, seriesId: batch.seriesId, seriesTitle: batch.seriesTitle,
     bookIds: batch.chapters.map(c => c.bookId), saved: batch.chapters.filter(c => c.saved).length,
     pagesDone: 0, pagesTotal: 0, ...batchBytes(batch.chapters), ...detail,
-    bytesPerSecond: batch.error ? null : detail?.bytesPerSecond ?? null,
-    state: batch.error ? 'failed' : detail?.state ?? 'queued', error: batch.error };
+    bytesPerSecond: batch.error || batch.control ? null : detail?.bytesPerSecond ?? null,
+    state: batch.control ?? (batch.error ? 'failed' : detail?.state ?? 'queued'), error: batch.error };
 }
 
 export async function queueOfflineChapters(ownerId: string, seriesId: string, seriesTitle: string, bookIds: string[]) {
@@ -68,6 +69,75 @@ export async function queueOfflineChapters(ownerId: string, seriesId: string, se
   if (chapters.length) await tx.store.add({ id: crypto.randomUUID(), ownerId, seriesId, seriesTitle, chapters, error: null, foreground: !supportsBackgroundDownloads() });
   await tx.done;
   current?.changed();
+}
+
+// A stop request must survive a reload, even if the tab saving a chapter holds
+// the job lock. Store it first and let the lock holder finish its atomic commit.
+export async function controlOfflineJob(owner: string, id: string, action: 'pause' | 'resume' | 'cancel') {
+  requireOwner(owner);
+  const db = await database();
+  const tx = db.transaction('jobs', 'readwrite');
+  const row = await tx.store.get(id);
+  requireOwner(owner);
+  if (!row || row.ownerId !== owner || row.error || row.control === 'cancelling') return;
+  if (action === 'resume') {
+    if (row.control !== 'paused') return;
+    delete row.control;
+  } else {
+    if (action === 'pause' && row.control) return;
+    row.control = action === 'pause' ? 'pausing' : 'cancelling';
+  }
+  await tx.store.put(row);
+  await tx.done;
+  if (current?.owner !== owner || !isOwner(owner)) return;
+  if (action !== 'resume') current.interrupt(id);
+  current.changed();
+}
+
+// The worker may be saving a checkpoint while another tab requests a pause.
+// Never resurrect a removed job or overwrite the newer request.
+async function checkpoint(db: IDBPDatabase<JobsDB>, batch: Batch) {
+  const tx = db.transaction('jobs', 'readwrite');
+  const stored = await tx.store.get(batch.id);
+  if (!stored || stored.ownerId !== batch.ownerId || stored.control === 'paused') return false;
+  batch.control = stored.control;
+  if (batch.control) batch.error = null;
+  await tx.store.put(batch);
+  await tx.done;
+  return !batch.control;
+}
+
+// Under the same job lock as advance(). Ready bundles can resume offline.
+// A partial native transfer restarts under a new handle so late delegate
+// callbacks from the cancelled task cannot affect its replacement.
+async function settleControl(db: IDBPDatabase<JobsDB>, batch: Batch) {
+  const owner = batch.ownerId;
+  const cancelling = batch.control === 'cancelling';
+  for (const chapter of batch.chapters) {
+    if (chapter.saved) continue;
+    requireOwner(owner);
+    await clearOfflineAttempt(chapter.bookId, owner, chapter.handle);
+    if (!batch.foreground) {
+      const status = await inspectTransfer(owner, chapter.handle);
+      if (!cancelling && status?.state === 'ready') {
+        chapter.submitted = true;
+        continue;
+      }
+      if (status) await releaseTransfer(owner, chapter.handle);
+      chapter.handle = crypto.randomUUID();
+      chapter.submitted = false;
+    }
+    delete chapter.received;
+    delete chapter.expected;
+  }
+  requireOwner(owner);
+  const tx = db.transaction('jobs', 'readwrite');
+  const latest = await tx.store.get(batch.id);
+  if (latest?.control !== batch.control || latest?.ownerId !== owner) return;
+  requireOwner(owner);
+  if (cancelling) await tx.store.delete(batch.id);
+  else await tx.store.put({ ...batch, control: 'paused' });
+  await tx.done;
 }
 
 async function editFailed(ownerId: string, jobId: string, dismiss: boolean) {
@@ -127,11 +197,16 @@ function isInterruptedImport(error: unknown) {
   return error instanceof DOMException && ['UnknownError', 'AbortError', 'TransactionInactiveError'].includes(error.name);
 }
 
+function isControlled(state: State) {
+  return state === 'paused' || state === 'pausing' || state === 'cancelling';
+}
+
 function readerIsHidden() { return document.visibilityState === 'hidden'; }
 
 class Worker {
   readonly channel: BroadcastChannel | null;
   private running = false;
+  private activeRequest?: { id: string; controller: AbortController };
   private again = false;
   private timer?: ReturnType<typeof setTimeout>;
   private foregroundRateTimer?: ReturnType<typeof setInterval>;
@@ -146,6 +221,7 @@ class Worker {
     this.channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('uchiyomi-offline-jobs');
     if (this.channel) this.channel.onmessage = event => {
       if (event.data?.owner !== owner) return;
+      if (event.data.interrupt) this.interrupt(event.data.interrupt, false);
       if (event.data.chaptersChanged) invalidateDownloadedSeries();
       if (event.data.detail && event.data.id) {
         // A tab on the previous reader still broadcasts single-chapter byte counts.
@@ -156,6 +232,12 @@ class Worker {
   }
   get active() { return current === this && isOwner(this.owner); }
   stop() { clearTimeout(this.timer); clearInterval(this.foregroundRateTimer); this.channel?.close(); }
+  interrupt(id: string, notify = true) {
+    if (this.activeRequest?.id === id) this.activeRequest.controller.abort();
+    this.details.delete(id);
+    this.rates.delete(id);
+    if (notify) this.channel?.postMessage({ owner: this.owner, interrupt: id });
+  }
   resetAfterVisibilityChange() {
     this.reconnectSince.clear();
     for (const rates of this.rates.values()) rates.reset();
@@ -176,7 +258,7 @@ class Worker {
   update(id: string, detail: Detail, notify = true) {
     if (!this.active) return;
     this.details.set(id, detail);
-    publish(view.map(job => job.id === id && !job.error ? { ...job, ...detail } : job));
+    publish(view.map(job => job.id === id && !job.error && !isControlled(job.state) ? { ...job, ...detail } : job));
     if (notify) this.channel?.postMessage({ owner: this.owner, id, detail });
   }
   async refresh() {
@@ -202,22 +284,37 @@ class Worker {
       this.running = false;
       if (!this.active) return;
       if (this.again) { this.again = false; this.wake(); }
-      else if (view.some(job => !job.error)) this.timer = setTimeout(this.wake, 1500);
+      else if (view.some(job => !job.error && job.state !== 'paused')) this.timer = setTimeout(this.wake, 1500);
     });
   };
   private async process() {
     for (const row of await this.refresh()) {
       if (!this.active) return;
-      if (!row.error) await exclusive(row.id, async () => {
+      if (!row.error && row.control !== 'paused') await exclusive(row.id, async () => {
         const db = await database();
         const batch = await db.get('jobs', row.id);
         if (!this.active || !batch || batch.error || batch.ownerId !== this.owner) return;
         if (readerIsHidden() && this.reconnectSince.has(row.id)) return;
         try {
-          await this.advance(db, batch);
+          if (batch.control === 'paused') return;
+          if (batch.control) {
+            await settleControl(db, batch);
+            if (this.active) {
+              this.interrupt(batch.id, false);
+              await this.refresh();
+              this.channel?.postMessage({ owner: this.owner });
+            }
+            return;
+          }
+          const controller = new AbortController();
+          this.activeRequest = { id: batch.id, controller };
+          await this.advance(db, batch, controller.signal);
           this.reconnectSince.delete(row.id);
         } catch (error) {
           if (!this.active) return;
+          // Keep retrying a pending release after WebKit reconnects. A stop
+          // request is never converted into a "retry download" failure.
+          if (batch.control || this.activeRequest?.controller.signal.aborted) return;
           if (error instanceof DeviceDownloaderUnavailable) {
             const now = performance.now();
             const since = this.reconnectSince.get(row.id) ?? now;
@@ -230,16 +327,16 @@ class Worker {
             this.reconnectSince.delete(row.id);
           }
           batch.error = classify(error, batch.foreground);
-          await db.put('jobs', batch);
+          if (!await checkpoint(db, batch)) return;
           await this.refresh();
           this.finished(batch);
           this.channel?.postMessage({ owner: this.owner });
-        }
+        } finally { this.activeRequest = undefined; }
       }, true);
     }
   }
 
-  private async downloadForeground(id: string, chapter: Chapter, rates: DownloadRates, onPages: (done: number, total: number) => void) {
+  private async downloadForeground(id: string, chapter: Chapter, rates: DownloadRates, signal: AbortSignal, onPages: (done: number, total: number) => void) {
     // The main polling loop waits for this download. Keep its rate current even when a page
     // receives nothing for a while, when there are no chunk events to refresh the display.
     const timer = this.foregroundRateTimer = setInterval(() => {
@@ -255,11 +352,11 @@ class Worker {
         chapter.received = received;
         rates.observe(chapter.handle, received, performance.now());
         onPages(p, n);
-      }, this.owner, undefined, chapter.handle);
+      }, this.owner, undefined, chapter.handle, signal);
     } finally { clearInterval(timer); this.foregroundRateTimer = undefined; }
   }
 
-  private async advance(db: IDBPDatabase<JobsDB>, batch: Batch) {
+  private async advance(db: IDBPDatabase<JobsDB>, batch: Batch, signal: AbortSignal) {
     const owner = this.owner;
     const rates = this.rates.get(batch.id) ?? new DownloadRates();
     this.rates.set(batch.id, rates);
@@ -268,22 +365,23 @@ class Worker {
       bytesPerSecond: state === 'preparing' ? null : rates.recent(performance.now()),
     });
     const save = async (chaptersChanged = false) => {
-      await db.put('jobs', batch);
+      if (!await checkpoint(db, batch)) return;
       if (this.active) { await this.refresh(); this.channel?.postMessage({ owner, chaptersChanged }); }
     };
     if (!batch.foreground) {
       // Hand over every selected chapter before waiting for any transfer to finish.
       const waiting = batch.chapters.filter(c => !c.submitted && !c.saved && !c.problem);
       for (let i = 0; i < waiting.length && !batch.foreground; i += 4) {
-        if (!this.active) return;
+        if (!this.active || batch.control || signal.aborted) return;
         const outcomes = await Promise.allSettled(waiting.slice(i, i + 4).map(async c => {
           if (await isDownloaded(c.bookId, owner)) { c.saved = true; c.received = 0; return; }
           if (!await inspectTransfer(owner, c.handle)) {
-            await submitTransfer(owner, c.bookId, c.handle);
+            await submitTransfer(owner, c.bookId, c.handle, signal);
             rates.observe(c.handle, 0, performance.now());
           }
           c.submitted = true;
         }));
+        if (signal.aborted) return;
         const rejected = outcomes.find(r => r.status === 'rejected');
         if (rejected?.status === 'rejected') {
           if (rejected.reason instanceof ApiError && [404, 405].includes(rejected.reason.status) && !batch.chapters.some(c => c.submitted)) {
@@ -315,12 +413,12 @@ class Worker {
     let pending = false;
     let bytesChanged = false;
     for (const c of checking) {
-      if (!this.active) return;
+      if (!this.active || batch.control || signal.aborted) return;
       try {
         if (!await isDownloaded(c.bookId, owner)) {
           if (batch.foreground) {
             progress('saving');
-            await this.downloadForeground(batch.id, c, rates, (p, n) => progress('saving', p, n));
+            await this.downloadForeground(batch.id, c, rates, signal, (p, n) => progress('saving', p, n));
           } else {
             const status = await inspectTransfer(owner, c.handle);
             if (!status || status.state === 'failed') throw new Error('Background transfer interrupted');
@@ -341,8 +439,9 @@ class Worker {
             if (readerIsHidden()) continue;
             const source = await stagedChapter(owner, c.bookId, batch.seriesId, c.handle);
             try {
-              await downloadChapter(c.bookId, (p, n) => progress('preparing', p, n), owner, source, c.handle);
+              await downloadChapter(c.bookId, (p, n) => progress('preparing', p, n), owner, source, c.handle, signal);
             } catch (error) {
+              if (signal.aborted) return;
               if (!isInterruptedImport(error)) throw error;
               if (!this.active) return;
               if (!readerIsHidden()) {
@@ -364,7 +463,7 @@ class Worker {
         bytesChanged = false;
       } catch (error) {
         rates.finish(c.handle);
-        if (!this.active) return;
+        if (!this.active || signal.aborted) return;
         if (error instanceof DeviceDownloaderUnavailable) {
           if (bytesChanged) await save();
           throw error;
@@ -376,16 +475,18 @@ class Worker {
         bytesChanged = false;
       }
     }
+    if (batch.control || signal.aborted) return;
     if (pending) {
       progress('transferring');
       // Checkpoint one poll at a time, retaining completed and unsampled transfers across tabs or relaunch.
-      if (bytesChanged) await db.put('jobs', batch);
+      if (bytesChanged) await checkpoint(db, batch);
     }
     if (batch.chapters.some(c => !c.saved && !c.problem)) return;
     const failed = batch.chapters.find(c => c.problem);
     if (failed?.problem) {
       batch.error = failed.problem === 'corrupt' ? 'transfer' : failed.problem;
-      await save(); this.finished(batch);
+      await save();
+      if (!batch.control) this.finished(batch);
     }
     else if (batch.chapters.every(c => c.saved)) {
       await db.delete('jobs', batch.id);

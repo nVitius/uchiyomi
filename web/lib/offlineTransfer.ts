@@ -39,10 +39,11 @@ export async function inspectTransfer(owner: string, id: string): Promise<Transf
   return deviceIO(response.json());
 }
 
-export async function submitTransfer(owner: string, bookId: string, id: string) {
+export async function submitTransfer(owner: string, bookId: string, id: string, signal?: AbortSignal) {
   const ticket = await api<{ path: string; grant: string }>('/api/books/' + encodeURIComponent(bookId) + '/offline-transfer', {
-    json: { deviceId: deviceId() }, expectedOwnerId: owner,
+    json: { deviceId: deviceId() }, expectedOwnerId: owner, signal,
   });
+  signal?.throwIfAborted();
   if (ticket.path !== '/api/offline-transfer' || typeof ticket.grant !== 'string' || !ticket.grant) throw new Error('Invalid offline transfer ticket');
   const response = await localTransfer(owner, id, '', { method: 'POST', body: JSON.stringify({ ownerId: owner, bookId, grant: ticket.grant }) });
   if (!response.ok) throw new Error('Cannot start the background transfer');

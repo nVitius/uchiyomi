@@ -369,7 +369,7 @@ export async function flushOfflineDownloadReports(owner: string): Promise<void> 
 }
 
 export async function downloadChapter(
-  bookId: string, onProgress?: PageProgress, expectedOwnerId?: string | null, staged?: StagedChapter, attemptId?: string,
+  bookId: string, onProgress?: PageProgress, expectedOwnerId?: string | null, staged?: StagedChapter, attemptId?: string, signal?: AbortSignal,
 ): Promise<OfflineChapter> {
   const actor = actorOf(expectedOwnerId);
   assertActor(actor);
@@ -377,7 +377,7 @@ export async function downloadChapter(
   let active = activeDownloads.get(key);
   if (!active) {
     const listeners = new Set<PageProgress>();
-    const pending = saveChapter(bookId, actor, (done, total, received) => listeners.forEach(fn => fn(done, total, received)), staged, attemptId)
+    const pending = saveChapter(bookId, actor, (done, total, received) => listeners.forEach(fn => fn(done, total, received)), staged, attemptId, signal)
       .finally(() => activeDownloads.delete(key));
     active = { pending, listeners, attemptId };
     activeDownloads.set(key, active);
@@ -390,16 +390,16 @@ export async function downloadChapter(
   return active.pending;
 }
 
-async function saveChapter(bookId: string, actor: string, onProgress: PageProgress, source?: StagedChapter, attemptId?: string): Promise<OfflineChapter> {
+async function saveChapter(bookId: string, actor: string, onProgress: PageProgress, source?: StagedChapter, attemptId?: string, signal?: AbortSignal): Promise<OfflineChapter> {
   const d = await db();
   assertActor(actor);
   const prefix = stagedPrefix(bookId, actor, attemptId ?? crypto.randomUUID());
   const range = stagedRange(prefix);
   if (attemptId) { await d.delete('pages', range); assertActor(actor); }
-  const manifest = source?.manifest ?? await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`, { expectedOwnerId: actor });
+  const manifest = source?.manifest ?? await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`, { expectedOwnerId: actor, signal });
   assertActor(actor);
   const report = (status: 'downloading' | 'complete') => api('/api/downloads', {
-    expectedOwnerId: actor,
+    expectedOwnerId: actor, signal,
     json: { bookId, seriesId: manifest.seriesId, deviceId: deviceId(), status, pageCount: manifest.pageCount, bytes: manifest.totalBytes },
   }).catch(() => {});
   if (!source) await report('downloading');
@@ -414,9 +414,11 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
     onProgress(0, manifest.pages.length, 0);
     for (const p of manifest.pages) {
       assertActor(actor);
+      signal?.throwIfAborted();
       const blob = source ? await source.readPage() : await readNetworkPage(p.url, actor, size => {
         onProgress(done, manifest.pages.length, received + size);
-      });
+      }, signal);
+      signal?.throwIfAborted();
       assertActor(actor);
       await d.put('pages', blob, staged(p.number));
       done++;
@@ -479,8 +481,8 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
   return meta;
 }
 
-async function readNetworkPage(url: string, owner: string, onBytes: (received: number) => void) {
-  const response = await apiResponse(url, { expectedOwnerId: owner });
+async function readNetworkPage(url: string, owner: string, onBytes: (received: number) => void, signal?: AbortSignal) {
+  const response = await apiResponse(url, { expectedOwnerId: owner, signal });
   if (!response.body || typeof TransformStream === 'undefined') return response.blob();
   let received = 0;
   let lastUpdate = performance.now();

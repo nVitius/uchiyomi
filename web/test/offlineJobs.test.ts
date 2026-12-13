@@ -5,7 +5,7 @@ import { openDB } from 'idb';
 import { IDBObjectStore } from 'fake-indexeddb';
 import { setCurrentUser } from '../lib/api';
 import { downloadChapter, getOfflineChapter, getPageBlob } from '../lib/downloads';
-import { queueOfflineChapters, startOfflineWorker, retryOfflineJob, dismissOfflineJob } from '../lib/offlineJobs';
+import { controlOfflineJob, queueOfflineChapters, startOfflineWorker, retryOfflineJob, dismissOfflineJob } from '../lib/offlineJobs';
 import { batchBytes, DownloadRates } from '../lib/offlineDownloadProgress';
 
 const reader = 'reader', series = 'series';
@@ -23,6 +23,7 @@ browserValue(navigator, 'onLine', true);
 after(() => { for (const reset of restore) reset(); });
 
 interface QueuedBatch {
+  control?: string;
   id: string; ownerId: string; error: string | null;
   chapters: { bookId: string; handle: string; saved: boolean; submitted: boolean; received?: number }[];
 }
@@ -592,4 +593,80 @@ test('a lost native submission reply can be recovered by its handle after the de
   assert.equal(submissions, 1);
   assert.equal(grants, 1);
   assert.equal(await (await getPageBlob(book, 1, reader))?.text(), 'page');
+});
+
+test('pause aborts an active page, survives a restart, and resume keeps committed chapters', async t => {
+  const pages: string[] = [];
+  let paused = false;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/download-manifest')) return manifest(url.split('/')[3]);
+    if (url === '/api/downloads') return Response.json({});
+    const book = url.split('/')[2];
+    pages.push(book);
+    if (book === 'pause-next' && !paused) {
+      return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => {
+        paused = true;
+        reject(new DOMException('Paused', 'AbortError'));
+      }, { once: true }));
+    }
+    return new Response(book);
+  });
+  await queueOfflineChapters(reader, series, 'Series', ['pause-done', 'pause-next']);
+  const [batch] = await batches();
+  let stop = startOfflineWorker(reader);
+  t.after(() => stop());
+  await t.waitFor(() => assert.equal(pages.length, 2));
+  await assert.rejects(controlOfflineJob('someone-else', batch.id, 'cancel'));
+  await controlOfflineJob(reader, batch.id, 'pause');
+  await t.waitFor(async () => assert.equal((await batches())[0]?.control, 'paused'));
+  assert.ok(paused);
+  assert.ok(await getOfflineChapter('pause-done', reader));
+  assert.equal(await getOfflineChapter('pause-next', reader), undefined);
+  stop();
+  stop = startOfflineWorker(reader);
+  await controlOfflineJob(reader, batch.id, 'resume');
+  await t.waitFor(async () => assert.equal((await batches()).length, 0));
+  assert.deepEqual(pages, ['pause-done', 'pause-next', 'pause-next']);
+});
+
+test('native pause keeps ready chapters, stops transfers, and cancel releases remaining files', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+  const handles = new Map<string, string>();
+  const released: string[] = [];
+  let releaseBlocked = true;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('/api/books/')) return Response.json({ path: '/api/offline-transfer', grant: 'grant' });
+    const id = url.split('/').pop()!;
+    if (init?.method === 'POST') {
+      handles.set(id, JSON.parse(String(init.body)).bookId);
+      return new Response(null, { status: 201 });
+    }
+    if (!handles.has(id)) return new Response(null, { status: 404 });
+    if (init?.method === 'DELETE') {
+      if (releaseBlocked) throw new TypeError('Device temporarily unavailable');
+      released.push(handles.get(id)!);
+      handles.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    const ready = handles.get(id) === 'retain' && (await batches())[0]?.control === 'pausing';
+    return Response.json({ state: ready ? 'ready' : 'transferring', received: 8, total: 10 });
+  });
+  await queueOfflineChapters(reader, series, 'Series', ['retain', 'interrupt']);
+  const [job] = await batches();
+  let stop = startOfflineWorker(reader);
+  t.after(() => stop());
+  await t.waitFor(async () => assert.ok((await batches())[0]?.chapters.every(c => c.submitted)));
+  await controlOfflineJob(reader, job.id, 'pause');
+  await t.waitFor(async () => assert.equal((await batches())[0]?.control, 'pausing'));
+  stop();
+  releaseBlocked = false;
+  stop = startOfflineWorker(reader);
+  await t.waitFor(async () => assert.equal((await batches())[0]?.control, 'paused'));
+  assert.deepEqual(released, ['interrupt']);
+  assert.notEqual((await batches())[0].chapters[1].handle, job.chapters[1].handle);
+  await controlOfflineJob(reader, job.id, 'cancel');
+  await t.waitFor(async () => assert.equal((await batches()).length, 0));
+  assert.deepEqual(released, ['interrupt', 'retain']);
 });

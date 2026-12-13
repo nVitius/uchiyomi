@@ -17,6 +17,9 @@ export function offlineFailureText(error: OfflineJob['error']): string {
 function phaseText(job: OfflineJob): string {
   switch (job.state) {
     case 'reconnecting': return tr('Reconnecting to the downloader on this device…');
+    case 'pausing': return tr('Pausing…');
+    case 'paused': return tr('Paused');
+    case 'cancelling': return tr('Cancelling…');
     case 'queued': return tr('Queued');
     case 'preparing': return tr('Saving…');
     case 'saving':
@@ -41,8 +44,9 @@ function ProgressTrack({ label, text, done, total, compact = false }: {
   );
 }
 
-export function OfflineJobProgress({ job, onRetry, onDismiss }: {
+export function OfflineJobProgress({ job, onRetry, onDismiss, onControl }: {
   job: OfflineJob; onRetry?: () => void; onDismiss?: () => void;
+  onControl?: (action: 'pause' | 'resume' | 'cancel') => void;
 }) {
   const count = job.bookIds.length;
   const chapters = offlineSavedCount(job.saved, count);
@@ -83,6 +87,14 @@ export function OfflineJobProgress({ job, onRetry, onDismiss }: {
           </dd>
         </div>}
       </dl>
+      {onControl && !job.error && job.state !== 'pausing' && job.state !== 'cancelling' && (
+        <div className="flex flex-wrap gap-2">
+          {job.state === 'paused'
+            ? <button className="btn-key" onClick={() => onControl('resume')}>{tr('Resume')}</button>
+            : <button className="btn-key" onClick={() => onControl('pause')}>{tr('Pause')}</button>}
+          <button className="btn-key btn-key-danger" onClick={() => onControl('cancel')}>{tr('Cancel download')}</button>
+        </div>
+      )}
       {job.state === 'failed' && (onRetry || onDismiss) && (
         <div className="flex flex-wrap gap-2">
           {onRetry && <button type="button" className="btn-key" onClick={onRetry}>{tr('Retry remaining')}</button>}

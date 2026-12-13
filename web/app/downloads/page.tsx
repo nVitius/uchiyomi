@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { getCurrentUser } from '@/lib/api';
-import { dismissOfflineJob, retryOfflineJob, useOfflineJobs } from '@/lib/offlineJobs';
+import { controlOfflineJob, dismissOfflineJob, retryOfflineJob, useOfflineJobs } from '@/lib/offlineJobs';
 import { OfflineJobProgress } from '@/components/OfflineJobProgress';
 import { listDownloads, deleteDownload, deleteSeriesDownloads, clearAllDownloads, storageEstimate, OfflineChapter } from '@/lib/downloads';
 import { OfflineCover } from '@/components/OfflineCover';
@@ -73,14 +73,15 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
 
   if (desktop) return null;
 
-  const changeJob = async (id: string, action: 'retry' | 'dismiss') => {
+  const changeJob = async (id: string, action: 'retry' | 'dismiss' | 'pause' | 'resume' | 'cancel') => {
     if (!ownerId || getCurrentUser() !== ownerId) return;
     try {
       if (action === 'retry') await retryOfflineJob(ownerId, id);
-      else await dismissOfflineJob(ownerId, id);
+      else if (action === 'dismiss') await dismissOfflineJob(ownerId, id);
+      else await controlOfflineJob(ownerId, id, action);
     } catch {
       if (getCurrentUser() === ownerId)
-        toast(action === 'retry' ? tr('Could not retry this download') : tr('Could not dismiss this download'), 'error');
+        toast(tr('Could not update this download'), 'error');
     }
   };
 
@@ -168,6 +169,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
         <section id="offline-jobs" aria-labelledby="offline-jobs-heading" className="space-y-2 px-5 pt-4 lg:px-0">
           <h2 id="offline-jobs-heading" className="font-display text-lg font-semibold">{tr('Offline downloads')}</h2>
           {jobs.map(job => <OfflineJobProgress key={job.id} job={job}
+            onControl={action => void changeJob(job.id, action)}
             onRetry={() => void changeJob(job.id, 'retry')} onDismiss={() => void changeJob(job.id, 'dismiss')} />)}
         </section>
       )}
