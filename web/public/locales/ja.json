@@ -2555,7 +2555,7 @@
   "Syncing…": "同期中…",
   "Sync now": "今すぐ同期",
   "offline": "オフライン",
-  "{used} of {total} device storage used": "端末のストレージ {total} 中 {used} を使用",
+  "Up to {size} more within this site’s estimated storage limit": "このサイトの推定ストレージ上限まで、あと最大 {size}",
   "Delete all of {title}": "{title} をすべて削除",
   "1 page": "1 ページ",
   "This PC": "この PC",
