@@ -1,6 +1,6 @@
 'use client';
 import { ScrollRail, CARD_RAIL } from '@/components/ScrollRail';
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isWide, joinedOrder, pageHeight, pairSlides, type WidePages } from '@/lib/readerSpread';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -18,7 +18,7 @@ import { isCatch, readTap, undoLeft, undoWindow, type TapZone } from '@/lib/read
 import { PAGE_ACTIONS, READER_ACTIONS, actionForKey, keyMapFor, type ReaderAction } from '@/lib/readerKeys';
 import { padMapFor } from '@/lib/readerPad';
 import { useGamepad } from '@/lib/useGamepad';
-import { ARM_MS, gapsBetween, pagesAfter, skipNeedsConfirm, stillArmed, type GapRun } from '@/lib/readerNav';
+import { ARM_MS, gapsBetween, offlineTrackChange, pagesAfter, skipNeedsConfirm, stillArmed, type GapRun } from '@/lib/readerNav';
 import { Book, EditionRow, Page, PageInfo, Series } from '@/lib/types';
 import { useAuth, canDownload } from '@/lib/auth';
 import { activeLocale, chapterLabel, languageName } from '@/lib/format';
@@ -63,6 +63,8 @@ interface PageDim { number: number; width: number | null; height: number | null;
  */
 interface Chapter { id: string; seriesId: string; seriesTitle: string; title: string; pages: PageDim[]; offline: boolean; readingDirection?: string | null; pruned?: boolean; sourceId?: string | null; spreads?: 'done' | 'pending' | 'none' }
 interface ChapterRef { id: string; label: string }
+const localRefs = (saved: Awaited<ReturnType<typeof listSeriesDownloads>>): ChapterRef[] =>
+  saved.map(c => ({ id: c.bookId, label: c.title || tr('Chapter {n}', { n: c.number }) }));
 interface FlatItem { ci: number; number: number; width: number | null; height: number | null; key: string; firstOfChapter: boolean; junk?: boolean; join?: 'rtl' | 'ltr'; mark?: SpreadMark; forced?: boolean; missing?: boolean; contentVersion?: string; collapsed?: boolean }
 
 /**
@@ -311,6 +313,7 @@ function ReaderInner() {
   const lastSent = useRef('');
   const blobUrls = useRef<Map<string, string>>(new Map());
   const appending = useRef(false);
+  const appendGeneration = useRef(0);
   /** Where the paged track stood just before the next chapter or a closing card was added to it, and when (#180). */
   const appendAnchor = useRef<{ left: number; at: number } | null>(null);
   /** #229: how many times each chapter's spreads were asked for again, and the asks still out (the spreads effect). */
@@ -410,6 +413,7 @@ function ReaderInner() {
     setEnded(false);
     titleOpen.current = false;
     didInitScroll.current = false;
+    appendGeneration.current++;
     appending.current = false;
     noMore.current = false;
     setRefsFrom('none');
@@ -485,7 +489,7 @@ function ReaderInner() {
         try {
           const local = await listSeriesDownloads(first.seriesId,user?.id??null);
           if (alive && local.length) {
-            setChapterRefs(local.map((c) => ({ id: c.bookId, label: c.title || tr('Chapter {n}', { n: c.number }) })));
+            setChapterRefs(localRefs(local));
             setRefsFrom('offline');
           }
         } catch {}
@@ -1213,6 +1217,44 @@ function ReaderInner() {
     warnGap(chapters[activeCi - 1]?.id, to.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCi, ready]);
+  // Keep the chapter sheet and continuous reading in step with the download queue.
+  // The reader's page, progress timers and already-read track stay in place.
+  const localSeries = ready && refsFrom === 'offline' ? chapters[0]?.seriesId : undefined;
+  const refreshTrack = useEffectEvent((next: ChapterRef[]) => {
+    if (!localSeries) return;
+    const change = offlineTrackChange(chapterRefs, next, chapters, activeCi ?? 0);
+    if (!change) return;
+    if (change.reopen) {
+      appendGeneration.current++;
+      appending.current = false;
+      noMore.current = false;
+      if (ended || change.keep < chapters.length) {
+        const el = scrollRef.current;
+        appendAnchor.current = el ? { left: el.scrollLeft, at: Date.now() } : null;
+      }
+      if (change.keep < chapters.length) setChapters(chapters.slice(0, change.keep));
+      setEnded(false);
+      setFailed(null);
+    }
+    setChapterRefs(next);
+  });
+  useEffect(() => {
+    const owner = user?.id;
+    if (!localSeries || !owner) return;
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      const local = await listSeriesDownloads(localSeries, owner);
+      if (revision === request && getCurrentUser() === owner) refreshTrack(localRefs(local));
+    };
+    window.addEventListener('uchiyomi-offline-chapters-changed', refresh);
+    void refresh(); // Include saves between the initial list read and subscription.
+    return () => {
+      revision++;
+      window.removeEventListener('uchiyomi-offline-chapters-changed', refresh);
+    };
+  }, [localSeries, user?.id]);
+
   // ---- continuous reading: append next chapter near the end ----
   useEffect(() => {
     if (!ready || !flat.length || appending.current || noMore.current) return;
@@ -1220,6 +1262,7 @@ function ReaderInner() {
     // four thin slices before the end is less than a screen, and the next chapter arrived after the reader did.
     if (current < flat.length - 4 && !(prefs.mode === 'vertical' && tail)) return;
     appending.current = true;
+    const generation = appendGeneration.current;
     // Every slide added below lands on a still track when the track runs right to left (untilStill).
     const rtlTrack = pagedRtl;
     (async () => {
@@ -1232,10 +1275,20 @@ function ReaderInner() {
       const next = idx >= 0 ? chapterRefs[idx + 1] : null;
       // #180: where the track stands now, for the layout effect after `slides` to put it back.
       const hold = () => { appendAnchor.current = scrollRef.current ? { left: scrollRef.current.scrollLeft, at: Date.now() } : null; };
-      if (!next) { noMore.current = true; await untilStill(lastMoved, rtlTrack); hold(); setEnded(true); appending.current = false; return; }
+      // A nearer download or a jump may replace this append while an RTL track settles.
+      if (!next) {
+        noMore.current = true;
+        await untilStill(lastMoved, rtlTrack);
+        if (generation !== appendGeneration.current) return;
+        hold();
+        setEnded(true);
+        appending.current = false;
+        return;
+      }
       const ch = await loadChapter(next.id, prefs.joinSplit,user?.id??null);
       const outcome = chapterOutcome(ch);
       await untilStill(lastMoved, rtlTrack);
+      if (generation !== appendGeneration.current) return;
       hold();
       if (outcome === 'ok') setChapters((cs) => (cs.some((c) => c.id === ch!.id) ? cs : [...cs, ch!]));
       // There IS a next chapter -- chapterRefs says so -- and it would not load. Claiming the series is
