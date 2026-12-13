@@ -44,6 +44,11 @@ The reader SHALL persist requests per account, prevent duplicate work, and expos
 - **THEN** the reader opens the existing progress view
 - **AND** the view distinguishes complete chapters from in-progress page or byte transfers
 
+#### Scenario: Automatic sync overlaps a manual batch
+- **WHEN** Smart Offline plans a favorite with chapters already reserved by this account or added to the queue during sync
+- **THEN** Smart Offline skips those chapters and continues with the remaining eligible copies
+- **AND** another account's queue does not affect the current reader's plan
+
 #### Scenario: Resume or retry
 - **WHEN** a reader retries a partially completed job or returns after interruption
 - **THEN** completed copies remain intact and only unfinished work resumes

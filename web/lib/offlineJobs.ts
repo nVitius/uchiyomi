@@ -55,6 +55,19 @@ function summary(batch: Batch, detail?: Detail): OfflineJob {
     state: batch.error ? 'failed' : detail?.state ?? 'queued', error: batch.error };
 }
 
+function reservedBookIds(batches: Batch[]) {
+  return new Set(batches.flatMap(b => b.chapters.map(c => c.bookId)));
+}
+
+// Read every outstanding batch, independent of the worker or this tab's progress snapshot.
+export async function reservedOfflineBookIds(ownerId: string): Promise<ReadonlySet<string>> {
+  requireOwner(ownerId);
+  const db = await database();
+  const batches = await db.getAllFromIndex('jobs', 'owner', ownerId);
+  requireOwner(ownerId);
+  return reservedBookIds(batches);
+}
+
 export async function queueOfflineChapters(ownerId: string, seriesId: string, seriesTitle: string, bookIds: string[]) {
   requireOwner(ownerId);
   const db = await database();
@@ -62,7 +75,7 @@ export async function queueOfflineChapters(ownerId: string, seriesId: string, se
   const batches = await tx.store.index('owner').getAll(ownerId);
   requireOwner(ownerId);
   // One transaction keeps repeated taps and separate tabs from scheduling the same chapter twice.
-  const scheduled = new Set(batches.flatMap(b => b.chapters.map(c => c.bookId)));
+  const scheduled = reservedBookIds(batches);
   const chapters = [...new Set(bookIds)].filter(id => !scheduled.has(id))
     .map(bookId => ({ bookId, handle: crypto.randomUUID(), submitted: false, saved: false }));
   if (chapters.length) await tx.store.add({ id: crypto.randomUUID(), ownerId, seriesId, seriesTitle, chapters, error: null, foreground: !supportsBackgroundDownloads() });
