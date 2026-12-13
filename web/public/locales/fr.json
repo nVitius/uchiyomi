@@ -2555,7 +2555,7 @@
   "Syncing…": "Synchronisation…",
   "Sync now": "Synchroniser maintenant",
   "offline": "hors ligne",
-  "{used} of {total} device storage used": "{used} utilisés sur {total} de stockage de l’appareil",
+  "Up to {size} more within this site’s estimated storage limit": "Jusqu’à {size} supplémentaires dans la limite de stockage estimée pour ce site",
   "Delete all of {title}": "Tout supprimer de {title}",
   "1 page": "1 page",
   "This PC": "Ce PC",
