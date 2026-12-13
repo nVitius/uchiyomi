@@ -11,7 +11,7 @@ import { bytes } from '@/lib/format';
 import { useToast } from '@/components/Toast';
 import { EmptyState } from '@/components/EmptyState';
 import { ART } from '@/lib/art';
-import { IcTrash, IcPlay, IcWifiOff, IcRefresh } from '@/components/icons';
+import { IcTrash, IcPlay, IcWifiOff, IcRefresh, IcChevronRight } from '@/components/icons';
 import { t as tr } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { isDesktop, serverReachableHint } from '@/lib/desktop';
@@ -38,6 +38,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
   const [loaded, setLoaded] = useState(false);
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [expandedSeries, setExpandedSeries] = useState<Set<string>>(() => new Set());
   // What a delete asks first (ConfirmDialog, UI refresh: it was window.confirm).
   const [asking, setAsking] = useState<{ kind: 'series'; seriesId: string; title: string; count: number } | { kind: 'all' } | null>(null);
   const toast = useToast();
@@ -81,6 +82,15 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
   }, []);
 
   if (desktop) return null;
+
+  const toggleSeries = (id: string) => {
+    setExpandedSeries(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const remove = async (bookId: string) => {
     await deleteDownload(bookId, ownerId);
@@ -170,23 +180,32 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           {Object.entries(groups).map(([seriesId, chapters]) => {
             const title = chapters[0].seriesTitle;
             const seriesBytes = savedSize(chapters);
+            const expanded = expandedSeries.has(seriesId);
+            const listId = `offline-chapters-${seriesId}`;
             return (
               <section key={seriesId} className="card overflow-hidden" data-offline-series={seriesId}>
-                <div className="flex items-center gap-3 p-3">
-                  <OfflineCover key={String(coverOnline)} seriesId={seriesId} bookId={chapters[0].bookId} online={coverOnline} />
-                  <div className="min-w-0 flex-1">
-                    <h2 className="line-clamp-2 font-display text-base font-semibold leading-tight text-fog-100">{title}</h2>
-                    <p className="mt-1 text-2xs text-fog-500">
-                      {chapters.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: chapters.length })}
-                      {seriesBytes != null && <> · {bytes(seriesBytes)}</>}
-                    </p>
-                  </div>
+                <div className="flex items-center gap-2 p-2">
+                  <h2 className="min-w-0 flex-1">
+                    <button type="button" onClick={() => toggleSeries(seriesId)} aria-expanded={expanded} aria-controls={listId}
+                      aria-label={title} aria-describedby={`${listId}-summary`}
+                      className="flex w-full items-center gap-3 rounded-lg p-1 text-start transition-colors hover:bg-white/[0.04]">
+                      <OfflineCover key={String(coverOnline)} seriesId={seriesId} bookId={chapters[0].bookId} online={coverOnline} />
+                      <span className="min-w-0 flex-1">
+                        <span className="line-clamp-2 font-display text-base font-semibold leading-tight text-fog-100">{title}</span>
+                        <span id={`${listId}-summary`} className="mt-1 block text-2xs text-fog-500">
+                          {chapters.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: chapters.length })}
+                          {seriesBytes != null && <> · {bytes(seriesBytes)}</>}
+                        </span>
+                      </span>
+                      <IcChevronRight aria-hidden width={16} height={16} className={`shrink-0 text-fog-400 ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
+                    </button>
+                  </h2>
                   <button onClick={() => setAsking({ kind: 'series', seriesId, title, count: chapters.length })}
                     className="btn-key btn-key-danger w-8 shrink-0 px-0" aria-label={tr('Delete all of {title}', { title })} title={tr('Delete all of {title}', { title })}>
                     <IcTrash width={14} height={14} />
                   </button>
                 </div>
-                <ul className="divide-y divide-ink-800/70 border-t border-ink-800/70">
+                <ul id={listId} hidden={!expanded} className="divide-y divide-ink-800/70 border-t border-ink-800/70">
                   {chapters.map((c) => (
                     <li key={c.bookId} className="flex items-center gap-2 px-2 py-1.5">
                       <Link href={`/reader/?book=${c.bookId}`} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-white/[0.04]">

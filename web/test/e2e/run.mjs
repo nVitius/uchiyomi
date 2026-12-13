@@ -432,7 +432,7 @@ try {
     await page.goto(BASE + seriesHref, { waitUntil: 'networkidle2', timeout: 60000 });
     await sleep(2500);
     const started = await page.evaluate(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => /save all offline/i.test(x.innerText || ''));
+      const b = [...document.querySelectorAll('button')].find((x) => /save all offline/i.test(x.getAttribute('aria-label') || x.innerText || ''));
       if (!b) return false;
       b.click();
       return true;
@@ -442,8 +442,31 @@ try {
       await sleep(20000);   // three tiny seeded chapters; the button reads "Saving…" while it works
       await page.goto(`${BASE}/downloads`, { waitUntil: 'networkidle2', timeout: 60000 });
       await sleep(2500);
+      const card = '[data-offline-series-list] [data-offline-series]';
+      const toggle = await page.waitForSelector(card + ' h2 button[aria-expanded="false"]');
+      const rows = await toggle.evaluate(el => el.getAttribute('aria-controls'));
+      const waitForDisclosure = expanded => page.waitForFunction((id, open) => {
+        const list = document.getElementById(id);
+        const button = list?.closest('[data-offline-series]')?.querySelector('h2 button');
+        return list && button?.getAttribute('aria-expanded') === String(open)
+          && (list.getClientRects().length > 0) === open;
+      }, {}, rows, expanded);
+      await waitForDisclosure(false);
+      await toggle.click();
+      await waitForDisclosure(true);
+      await toggle.click();
+      await waitForDisclosure(false);
+      await page.click(card + ' button.btn-key-danger');
+      await page.waitForSelector('[role="dialog"]', { visible: true });
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[role="dialog"]', { hidden: true });
+      await waitForDisclosure(false);
+      await toggle.focus();
+      await page.keyboard.press('Space');
+      await waitForDisclosure(true);
+      ok('saved series starts collapsed and reopens with the keyboard after cancelling deletion');
       const saved = await page.evaluate(() =>
-        [...document.querySelectorAll('a[href*="/reader"]')].map((a) => a.getAttribute('href')));
+        [...document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]')].map((a) => a.getAttribute('href')));
       if (saved.length < 2) bad(`only ${saved.length} chapter(s) downloaded — cannot test the offline chapter list`);
       else {
         ok(`downloaded ${saved.length} chapters`);
