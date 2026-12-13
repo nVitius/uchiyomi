@@ -32,6 +32,7 @@ export interface OfflineChapter {
   seriesTitle: string;
   title: string;
   number: string;
+  numberSort?: number;
   pageCount: number;
   readingDirection?: string;
   totalBytes: number;
@@ -427,6 +428,7 @@ async function saveChapter(bookId:string,actor:string,onProgress?: (done:number,
     seriesTitle: manifest.seriesTitle,
     title: manifest.title,
     number: manifest.number,
+    numberSort: manifest.numberSort,
     pageCount: manifest.pageCount,
     readingDirection: manifest.readingDirection,
     totalBytes: received,
@@ -451,7 +453,25 @@ async function saveChapter(bookId:string,actor:string,onProgress?: (done:number,
         await tx.objectStore('pages').put(blob,pageKey(bookId,p.number,actor));
         await tx.objectStore('pages').delete(staged(p.number));
       }
-      assertActor(actor);await tx.objectStore('chapters').put(meta);await tx.done;
+      // Check the previous copy inside the publish transaction. It may have been read while the
+      // transfer was in flight. Downloading a chapter must never count as reading it again.
+      const chapters = tx.objectStore('chapters');
+      const current: OfflineChapter | undefined = await chapters.get(meta.key);
+      assertActor(actor);
+      const progress = manifest.readProgress;
+      const at = Date.parse(progress?.lastModified ?? '');
+      if (progress && Number.isFinite(at) && at > (current?.lastPageAt ?? -Infinity)) {
+        meta.lastPage = progress.page;
+        meta.lastPageAt = at;
+        meta.lastCompleted = progress.completed;
+      } else if (current) {
+        meta.lastPage = current.lastPage;
+        meta.lastPageAt = current.lastPageAt;
+        meta.lastCompleted = current.lastCompleted;
+      }
+      await chapters.put(meta);
+      assertActor(actor);
+      await tx.done;
     }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
   }catch(error){await cleanup();throw error;}
   invalidateDownloadedSeries();

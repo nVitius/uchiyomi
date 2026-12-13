@@ -17,6 +17,8 @@ test('download completion time cannot reorder ranges, decimals, specials or dupl
   assert.deepEqual(orderOfflineChapters(saved).map(c => c.number), sequence);
   assert.deepEqual(orderOfflineChapters(saved, false), saved);
   assert.deepEqual(saved.map(c => c.number), [...sequence].reverse());
+  const special = chapter('Bonus', { numberSort: 1.5 });
+  assert.deepEqual(orderOfflineChapters([chapter('2'), special, chapter('1')]).map(c => c.number), ['1', 'Bonus', '2']);
   const duplicate = [chapter('2', { bookId: 'z' }), chapter('2', { bookId: 'a' })];
   assert.deepEqual(orderOfflineChapters(duplicate).map(c => c.bookId), ['a', 'z']);
 });
