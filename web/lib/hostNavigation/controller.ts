@@ -8,6 +8,7 @@ export type WebNavigationMessage = {
 
 /** Only the adapter knows how its host exchanges messages. Inbound data is untrusted. */
 export interface NavigationTransport {
+  readonly offlineLibrary?: boolean;
   available(): boolean;
   observeAvailability(changed: () => void): () => void;
   send(message: WebNavigationMessage): void;

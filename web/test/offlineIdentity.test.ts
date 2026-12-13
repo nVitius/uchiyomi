@@ -212,7 +212,7 @@ test('the service worker precaches the offline surface', () => {
   const s = src('public/sw.js');
   // Reintroduce by deleting the precache: SHELL is only written by HARD navigations, and every in-app route
   // to the reader is a <Link>, so /reader/ would be in the cache only by luck.
-  for (const p of ['/downloads/', '/reader/']) {
+  for (const p of ['/library/', '/downloads/', '/reader/']) {
     assert.ok(s.includes(`'${p}'`), `${p} is not precached, so a cold boot cannot open it`);
   }
   // v12: evict pre-privacy runtime entries before private libraries can be added.
