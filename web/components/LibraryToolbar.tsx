@@ -64,12 +64,7 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
       </button>
       {adult}
       <div data-library-layout={layout} className="ms-auto">
-        <Segmented square label={tr('Layout')} value={layout} onChange={onLayout}
-          options={[
-            { value: 'comfortable', label: tr('Comfortable'), icon: <IcGrid aria-hidden width={15} height={15} /> },
-            { value: 'compact', label: tr('Compact'), icon: <IcGridDense aria-hidden width={15} height={15} /> },
-            { value: 'list', label: tr('List'), icon: <IcRows aria-hidden width={15} height={15} /> },
-          ]} />
+        <LayoutPicker layout={layout} onLayout={onLayout} />
       </div>
       {/* Selects what is LOADED, not the whole filtered library: the grid is an infinite scroll over a paged search, and
           silently sweeping two thousand series into a pick would surprise more than the loaded-pages boundary the count
@@ -90,6 +85,17 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
   );
 }
 
+export function LayoutPicker({ layout, onLayout }: { layout: LibraryLayout; onLayout: (layout: LibraryLayout) => void }) {
+  return (
+    <Segmented square label={tr('Layout')} value={layout} onChange={onLayout}
+      options={[
+        { value: 'comfortable', label: tr('Comfortable'), icon: <IcGrid aria-hidden width={15} height={15} /> },
+        { value: 'compact', label: tr('Compact'), icon: <IcGridDense aria-hidden width={15} height={15} /> },
+        { value: 'list', label: tr('List'), icon: <IcRows aria-hidden width={15} height={15} /> },
+      ]} />
+  );
+}
+
 /** How long the typing has to pause before the shelf follows it. */
 export const SEARCH_DEBOUNCE_MS = 300;
 
@@ -97,7 +103,7 @@ export const SEARCH_DEBOUNCE_MS = 300;
  * "Search your library": the title filter. The field keeps what is typed; the URL -- and with it the grid -- follows a
  * pause in the typing, and the field follows the URL when something else moves it (Clear all, a chip's ×, Back).
  */
-function SearchField({ q, onSearch }: { q: string; onSearch: (q: string) => void }) {
+export function SearchField({ q, onSearch }: { q: string; onSearch: (q: string) => void }) {
   const [typed, setTyped] = useState(q);
   // What this field last put in the URL, or found there.
   const sent = useRef(q);

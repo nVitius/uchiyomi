@@ -30,6 +30,7 @@ import { useServerDownloads } from '@/lib/useServerDownloads';
 import { IncognitoBanner, useIncognito } from './IncognitoBanner';
 import { AdultBanner } from './AdultToggle';
 import { usePrefetchSeriesOnClick } from '@/lib/seriesPrefetch';
+import { DEVICE_LIBRARY } from '@/lib/libraryView';
 import { scrollMemory } from '@/lib/scrollMemory';
 import { acknowledgeNativeAppControls } from '@/lib/native';
 import { useNativeNavigationLayout, usesSideNavigation } from '@/lib/nativeLayout';
@@ -45,7 +46,7 @@ function Splash() {
 }
 
 /**
- * What an offline launch shows for the beat between arriving at `/` and landing on the downloads.
+ * What an offline launch shows for the beat between arriving at `/` and landing in the device library.
  *
  * NOT `children`: `start_url` is `/`, and the home page fires several queries at a dead network the moment
  * it mounts. The browser test harness fails a run on any console error, so rendering it here would either
@@ -102,15 +103,15 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
 
   /**
    * An offline launch arrives at `/` -- the manifest's `start_url` -- which is a home screen assembled
-   * entirely from the server. Send it to the one screen that is built from IndexedDB instead.
+   * entirely from the server. Start in the library backed by local chapters, while keeping
+   * deep links to the download manager and reader working.
    *
-   * The trailing slash matters: the export is written with `trailingSlash: true`, and `/downloads` ->
-   * `/downloads/` is a redirect the server issues. Offline there is no server to issue it.
+   * Use the exported trailing slash so that switching routes needs no server redirect.
    */
   useEffect(() => {
     if (status !== 'offline') return;
-    if (path.startsWith('/downloads') || path.startsWith('/reader')) return;
-    router.replace('/downloads/');
+    if (path.startsWith('/downloads') || path.startsWith('/reader') || path.startsWith('/library')) return;
+    router.replace(DEVICE_LIBRARY);
   }, [status, path, router]);
   // THE poller for what the server is fetching (lib/useServerDownloads.ts): the Library ring, Library ->
   // Downloads, the series band and Discover all read what this one asks, at the pace its answer sets. Here,
@@ -183,8 +184,8 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   const immersive = path.startsWith('/reader');
   if (immersive) return <>{children}</>;
 
-  // Offline, only the downloads are real. Everything else is built from the server.
-  if (status === 'offline' && !path.startsWith('/downloads')) return <OfflineLanding />;
+  // Library dispatches to its device view before mounting server-backed queries.
+  if (status === 'offline' && !path.startsWith('/downloads') && !path.startsWith('/library')) return <OfflineLanding />;
 
   return (
     <>

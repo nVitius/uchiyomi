@@ -671,8 +671,8 @@ try {
   //
   // Reintroduce by removing BOTH identity restores -- the module-load seed in lib/api.ts AND the
   // `setCurrentUser(saved.id)` calls in lib/auth.tsx. ⚠️ They are redundant, so either ALONE still passes
-  // here; that was measured, not assumed. With both gone this block fails on "the offline downloads screen
-  // listed no chapters", which is the assertion that separates "the sign-in screen is gone" from "the app
+  // here; that was measured, not assumed. With both gone this block fails on "the device Library listed
+  // no series", which is the assertion that separates "the sign-in screen is gone" from "the app
   // actually found your downloads".
   //
   // The other two ways to break the feature are pinned in web/test/offlineIdentity.test.ts, which is cheaper
@@ -696,24 +696,27 @@ try {
       await sleep(6000);
       const home = await page.evaluate(() => ({
         signedOut: !!document.querySelector('input[type=password]'),
-        path: location.pathname,
-        readerLinks: document.querySelectorAll('[data-offline-series] ul a[href*="/reader"]').length,
-        pointer: !!document.querySelector('[data-server-downloads-pointer]'),
+        device: location.pathname === '/library/' && new URLSearchParams(location.search).get('view') === 'device',
+        series: document.querySelectorAll('[data-device-series]').length,
+        pointer: !!document.querySelector('[data-server-downloads-pointer], [data-view-tab=downloads]'),
       }));
       page.off('request', countJobs);
-      jobsAsked ? bad(`offline, the app asked the server what it is fetching ${jobsAsked} time(s)`) : ok('offline, nothing asks the server what it is fetching');
-      if (home.pointer) bad('offline, the Offline tab points to Library -> Downloads, which needs the server');
-      await shot('26-coldboot-downloads');
+      jobsAsked ? bad('the offline Library asked the server what it is fetching') : ok('offline, nothing asks the server what it is fetching');
+      if (home.pointer) bad('the offline Library points to server downloads');
+      await shot('26-coldboot-library');
       if (home.signedOut) bad('a cold boot with no network showed the sign-in page');
-      else if (!/\/downloads/.test(home.path)) bad(`a cold boot with no network landed on ${home.path}, not the downloads`);
-      // The one that catches "past the login screen but the identity was never restored": the screen
-      // renders, and lists nothing, because every offline key missed.
-      else if (!home.readerLinks) bad('the offline downloads screen listed no chapters — the identity was not restored');
-      else ok(`a cold boot with no network opens the downloads (${home.readerLinks} chapter(s) listed)`);
+      else if (!home.device) bad('a cold boot with no network did not open the device Library');
+      else if (!home.series) bad('the device Library listed no series — the identity was not restored');
+      else ok('a cold boot with no network opens the saved series');
 
-      // 2. Cold boot straight into the reader, which is what a shared link or a resumed tab does.
-      const href = await page.evaluate(() =>
-        (document.querySelector('a[href*="/reader"]') || {}).getAttribute?.('href') || null);
+      // 2. Inspect the local chapter list before cold-booting the exported reader route.
+      const card = await page.$('[data-device-series] a[href*="series="]');
+      if (card) {
+        await card.click();
+        await page.waitForSelector('[data-device-detail] ul a[href*="/reader/"]');
+      }
+      const href = await page.evaluate(() => document.querySelector('[data-device-detail] ul a[href*="/reader/"]')?.getAttribute('href'));
+      if (!href) bad('the device series has no link to a downloaded chapter');
       if (href) {
         // Resolved against BASE rather than concatenated: `getAttribute('href')` can be root-relative or
         // absolute, and the old `href.replace(/^\//, '/')` replaced a slash with a slash (CodeQL

@@ -2,7 +2,7 @@
 import { openDB, IDBPDatabase } from 'idb';
 import { usesNativeCache } from './native';
 import { serverReachableHint } from './desktop';
-import { api, apiResponse, ApiError, getCurrentUser } from './api';
+import { api, apiResponse, ApiError, getCurrentUser, img } from './api';
 import { orderOfflineChapters } from './offlineReading';
 import { DownloadManifest } from './types';
 import { deviceId } from './device';
@@ -24,6 +24,8 @@ const DB_NAME = 'yomi-offline';
 const VERSION = 2;
 
 export interface OfflineChapter {
+  /** Optional device Library thumbnail, shared by the saved chapters of the series. */
+  cover?: Blob;
   /** `${userId}:${bookId}` — the primary key, and the whole point of v2. */
   key: string;
   /** Who downloaded it. Indexed, so listing is a lookup rather than a filter over everyone's records. */
@@ -202,6 +204,7 @@ export function invalidateDownloadedSeries(): void {
   seriesIdCache = null;
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('uchiyomi-offline-chapters-changed'));
   if (seriesIdRead) { stale.add(seriesIdRead); seriesIdRead = null; }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('uchiyomi-offline-chapters-changed'));
 }
 
 export async function listDownloads(expectedOwnerId?:string|null): Promise<OfflineChapter[]> {
@@ -293,6 +296,28 @@ async function updateChapter(owner: string, bookId: string, change: (current: Of
     await tx.done.catch(() => {});
     throw error;
   }
+}
+
+/**
+ * Keep one thumbnail alongside a saved chapter while browsing this device online. Removing the
+ * chapter frees the image too. Never recreate a deleted copy or overwrite more recent progress.
+ */
+export async function rememberOfflineCover(chapter: OfflineChapter, signal: AbortSignal): Promise<Blob | undefined> {
+  const { userId, seriesId, bookId, savedAt } = chapter;
+  if (signal.aborted || !sameActor(userId)) return;
+  const response = await apiResponse(img.seriesThumb(seriesId), { expectedOwnerId: userId, signal });
+  const limit = 2 * 1024 * 1024;
+  if (Number(response.headers.get('content-length')) > limit) return;
+  const cover = await response.blob();
+  if (signal.aborted || !sameActor(userId) || !cover.size || cover.size > limit ||
+      !/^image\/(?:jpeg|webp|png|avif)$/i.test(cover.type)) return;
+  let saved: Blob | undefined;
+  await updateChapter(userId, bookId, current => {
+    if (signal.aborted || current.savedAt !== savedAt || current.seriesId !== seriesId) return;
+    saved = current.cover ?? cover;
+    return current.cover ? undefined : { ...current, cover };
+  });
+  return !signal.aborted && sameActor(userId) ? saved : undefined;
 }
 
 /**

@@ -47,15 +47,15 @@ const IMG_MAX = 1000;
 const API_MAX = 300;
 
 /**
- * The three documents an offline launch needs, plus their RSC payloads, fetched while the network is still
- * there. All six are static files in the export.
+ * The documents an offline launch needs, plus their RSC payloads, fetched while the network is still
+ * there. These are static files in the export.
  *
  * ⚠️ `skipWaiting()` is called unconditionally and NOT awaited on the precache. A precache is an
  * optimisation; letting a single failed request block activation would leave the old worker in place and
  * make the app worse than having no precache at all.
  */
-const OFFLINE_DOCS = ['/', '/downloads/', '/reader/'];
-const OFFLINE_PAYLOADS = ['/index.txt', '/downloads/index.txt', '/reader/index.txt'];
+const OFFLINE_DOCS = ['/', '/library/', '/downloads/', '/reader/'];
+const OFFLINE_PAYLOADS = ['/index.txt', '/library/index.txt', '/downloads/index.txt', '/reader/index.txt'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
@@ -63,11 +63,22 @@ self.addEventListener('install', (e) => {
     (async () => {
       try {
         const shell = await caches.open(SHELL);
+        const assets = new Set(OFFLINE_PAYLOADS);
         await Promise.all(OFFLINE_DOCS.map(async (u) => {
-          try { const r = await fetch(u, { cache: 'reload' }); if (r.ok) await shell.put(u, r); } catch (_) {}
+          try {
+            const r = await fetch(u, { cache: 'reload' });
+            if (!r.ok) return;
+            // A first launch can happen before a single visit to Library. Its route-specific
+            // scripts and styles are just as necessary as the HTML to read local copies.
+            const html = await r.clone().text();
+            await shell.put(u, r);
+            for (const match of html.matchAll(/(?:src|href)="(\/_next\/static\/[\w./-]+\.(?:js|css))"/g)) {
+              assets.add(match[1]);
+            }
+          } catch (_) {}
         }));
         const stat = await caches.open(STATIC);
-        await Promise.all(OFFLINE_PAYLOADS.map(async (u) => {
+        await Promise.all([...assets].map(async (u) => {
           try { const r = await fetch(u, { cache: 'reload' }); if (r.ok) await stat.put(u, r); } catch (_) {}
         }));
       } catch (_) { /* best effort, always */ }
@@ -315,8 +326,8 @@ self.addEventListener('fetch', (e) => {
           if (res.ok) {
             const c = await caches.open(SHELL);
             c.put(key, res.clone());
-            // '/' stays the last-resort fallback for a route never loaded as a document, so keep it fresh.
-            if (key !== '/') c.put('/', res.clone());
+            // A direct visit to the manager must not replace the next offline Home launch.
+            if (key !== '/' && !(await c.match('/'))) c.put('/', res.clone());
           }
           return res;
         } catch {

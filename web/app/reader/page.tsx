@@ -27,6 +27,7 @@ import { numLabel } from '@/lib/numbering';
 import { useToast } from '@/components/Toast';
 import { deviceId } from '@/lib/device';
 import { ReaderEndLabel, ReaderEndRadar } from '@/components/ReaderEndRadar';
+import { deviceLibraryHref } from '@/lib/libraryView';
 import { getOfflineChapter, getPageBlob, queueProgress, noteOfflineProgress, listSeriesDownloads, setOfflinePageJunk, setOfflineSpreadMarks,offlineAccountChanged } from '@/lib/downloads';
 import { applyMarks, markOf, saveMark, spreadOptions, withMark, type SpreadMark, type SpreadOption } from '@/lib/spreadMarks';
 import { applyCover, clearCover } from '@/lib/theme';
@@ -287,7 +288,8 @@ function ReaderInner() {
   const openTalk = useCallback((id: string) => setTalkFor(id), []);
   const hasKeyboard = useHasKeyboard();
   const [current, setCurrent] = useState(0);
-  const { user } = useAuth();
+  const { user, status: readerAuth } = useAuth();
+  const deviceReader = sp.get('from') === 'device' || readerAuth === 'offline';
   /** Source id -> display name from the series' own followed sources (set with the reading direction). */
   const [seriesSourceNames, setSeriesSourceNames] = useState<Record<string, string>>({});
   // The series' PRIMARY source, which keys the per-source reader default (lib/readerPrefs.ts seriesSourceOf).
@@ -429,7 +431,9 @@ function ReaderInner() {
       const outcome = chapterOutcome(first);
       // `|| !first` is for the type narrower's benefit; chapterOutcome already answers 'unavailable' for null.
       if (outcome !== 'ok' || !first) { setFailed(outcome === 'ok' ? 'unavailable' : outcome); setReady(true); return; }
-      // Where to open, in order of authority: an explicit deep link, then the server, then this device.
+      // Device Library navigation must follow the saved sequence, even if an old server response
+      // is cached. Other routes still prefer current cross-device progress when the server answers.
+      const localOnly = first.offline && (deviceReader || !serverReachableHint());
       const clamp = (n: number) => Math.max(1, Math.min(n, first.pages.length || 1));
       if (wantLast) {
         setStartPage(clamp(first.pages.length || 1));
@@ -437,11 +441,8 @@ function ReaderInner() {
         // Deep link. Deliberately does NOT read progress -- see wantPage above.
         setStartPage(clamp(wantPage));
       } else {
-        // The server wins when it answers: progress is cross-device, and the outbox pushes this device's
-        // offline position up to it. The downloaded copy is a fallback, not a peer.
-        const canAsk = !(first.offline && !serverReachableHint());
         let resolved = 0;
-        if (canAsk) {
+        if (!localOnly) {
           try {
             const b = await api<Book>(`/api/books/${bookId}`);
             if (b.readProgress && !b.readProgress.completed) resolved = b.readProgress.page;
@@ -465,8 +466,8 @@ function ReaderInner() {
         setRtl(first.readingDirection === 'RIGHT_TO_LEFT');
       }
       // chapter list for prev/next/jump
-      try {
-        const list = await fetchAllBooks(first.seriesId);
+      const list = localOnly ? null : await fetchAllBooks(first.seriesId).catch(() => null);
+      if (list) {
         // ⚠️ A chapter the server's cleanup deleted is still a row in that list -- it has to be, it carries
         // everyone's progress -- and the first cut of "Chapter deleted" only handled the failure screen, so
         // next/prev walked straight onto the tombstone and showed it in the middle of a series that was
@@ -478,7 +479,7 @@ function ReaderInner() {
           setRefsFrom('live');
           setNumberOf(new Map(list.content.map((b) => [b.id, b.number])));
         }
-      } catch {
+      } else {
         // Offline, this is the only list there is. Without it every downloaded chapter reported the end of the
         // series and prev/next were both dead, because an empty list reads as "there is no next chapter".
         try {
@@ -496,8 +497,8 @@ function ReaderInner() {
       let seriesType = first.offline ? seriesTypeOf(first.seriesId) : null;
       let readsRtl = first.readingDirection === 'RIGHT_TO_LEFT';
       let libLook: LibraryLook | null = null;
-      try {
-        const s = await api<Series>(`/api/series/${first.seriesId}`);
+      const s = localOnly ? null : await api<Series>(`/api/series/${first.seriesId}`).catch(() => null);
+      if (s) {
         if (alive) {
           setRtl(s?.metadata?.readingDirection === 'RIGHT_TO_LEFT');
           libLook = s?.libraryReader ?? null;
@@ -520,7 +521,7 @@ function ReaderInner() {
           // and with it that source's default and its row in the sheet.
           setSeriesSource(src);
         }
-      } catch {
+      } else {
         // offline: the downloaded record's direction, set above, stands, and the series' source is the one
         // this device saw the last time it opened the series online.
         src = seriesSourceOf(first.seriesId);
@@ -1539,9 +1540,10 @@ function ReaderInner() {
   // home. So while reading there was no way to reach the series short of searching for it by name.
   // Prefer the ACTIVE chapter's series over chapters[0]'s: continuous reading appends chapters as you go.
   const activeSeriesId = activeChapter?.seriesId || seriesId;
-  const seriesHref = activeSeriesId ? `/series/?id=${activeSeriesId}` : null;
+  const readerSource = deviceReader ? '&from=device' : '';
+  const seriesHref = !activeSeriesId ? null : deviceReader ? deviceLibraryHref(activeSeriesId) : `/series/?id=${activeSeriesId}`;
 
-  const back = () => (typeof window !== 'undefined' && window.history.length > 1 ? router.back() : router.push(seriesId ? `/series/?id=${seriesId}` : '/'));
+  const back = () => (typeof window !== 'undefined' && window.history.length > 1 ? router.back() : router.push(seriesHref || (deviceReader ? deviceLibraryHref() : '/')));
   // ⚠️ Refresh went back to where the reader was OPENED. Continuous reading appends the next chapters to one track, but the
   // address kept naming the first, so a reload reopened that chapter (and its saved page) however far on the reader had got.
   // The address now follows the chapter on screen; progress for it is saved by the same path, so a reload resumes there.
@@ -1561,10 +1563,10 @@ function ReaderInner() {
     if (!readingChapterId || readingChapterId === bookId || bookId !== addressed.current || !didInitScroll.current) return;
     addressed.current = readingChapterId;
     urlSynced.current = readingChapterId;
-    window.history.replaceState(null, '', `/reader/?book=${readingChapterId}`);
+    window.history.replaceState(null, '', `/reader/?book=${readingChapterId}${readerSource}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readingChapterId, bookId]);
-  const goChapter = (cid?: string, atEnd = false) => { urlSynced.current = null; if (cid) router.replace(`/reader/?book=${cid}${atEnd ? '&page=last' : ''}`); };
+  }, [readingChapterId, bookId, readerSource]);
+  const goChapter = (cid?: string, atEnd = false) => { urlSynced.current = null; if (cid) router.replace(`/reader/?book=${cid}${atEnd ? '&page=last' : ''}${readerSource}`); };
   /**
    * Read this chapter in another language edition (v0.52.0): the same number there when the server holds it, else
    * that edition's page at the number, where its ghost row has Fetch -- said first, so the jump is not a surprise.

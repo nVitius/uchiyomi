@@ -4153,11 +4153,17 @@ A partial chapter is saved offline with the same page positions as the server co
 and retry caption remain visible offline, so a missing page is never mistaken for a shorter,
 complete chapter; syncing again after the server heals it replaces the placeholder.
 
-**Opening the app with no connection at all** — on a plane, in a tunnel — works: launch it from the home
-screen and it goes straight to **Offline**, with a banner naming the account it is showing. Everything that
-needs the server (Discover, search, adding series, the admin panel) is dimmed rather than hidden, because
-there is nothing behind it until you reconnect. The moment you do, the banner clears and any reading you did
-offline is sent up.
+**Library → On this device** shows the series you’ve saved on this device. Search by title, choose the same
+grid or list layout you use online, or pick up a series under **Keep reading**. Tap a cover to see saved
+chapters and your progress. **Continue** uses your saved position. Only chapters on this device appear in
+the local reading sequence. A saved page stands in for a cover when the thumbnail is unavailable.
+
+**Manage downloads** opens the existing **Offline** tab, where you can sync or remove copies. Follow
+**On this device** to get back to reading. **Library → Downloads** still shows what the server is fetching.
+
+**Opening the app without a connection** takes you straight to **Library → On this device** while your saved
+login is valid. The banner names the account in use. Server features stay dimmed until you reconnect. Once
+you’re back online your reading progress syncs and you can switch to **Series** to browse the full Library.
 
 Private responses cannot enter the browser’s implicit caches, including an older worker’s image cache during an upgrade. Explicit offline downloads remain available only to their owner.
 
