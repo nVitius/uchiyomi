@@ -15,8 +15,6 @@ type State = 'queued' | 'saving' | 'transferring' | 'preparing' | 'reconnecting'
 export interface OfflineJob {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; bookIds: string[];
   saved: number; state: State; pagesDone: number; pagesTotal: number;
-  /** Unsaved chapters already accepted by the device. Absent for foreground-only downloads. */
-  submitted?: number;
   received: number; totalBytes: number | null; bytesPerSecond: number | null; error: OfflineFailure | null;
 }
 interface Chapter extends ChapterBytes {
@@ -55,8 +53,6 @@ type Detail = Pick<OfflineJob, 'state' | 'pagesDone' | 'pagesTotal' | 'received'
 function summary(batch: Batch, detail?: Detail): OfflineJob {
   return { id: batch.id, ownerId: batch.ownerId, seriesId: batch.seriesId, seriesTitle: batch.seriesTitle,
     bookIds: batch.chapters.map(c => c.bookId), saved: batch.chapters.filter(c => c.saved).length,
-    submitted: batch.foreground || batch.chapters.some(c => c.problem) ? undefined
-      : batch.chapters.filter(c => c.submitted && !c.saved).length,
     pagesDone: 0, pagesTotal: 0, ...batchBytes(batch.chapters), ...detail,
     bytesPerSecond: batch.error ? null : detail?.bytesPerSecond ?? null,
     state: batch.error ? 'failed' : detail?.state ?? 'queued', error: batch.error };

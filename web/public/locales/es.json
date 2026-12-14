@@ -2,7 +2,7 @@
   "_meta": {
     "language": "es",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4860
+    "strings": 4854
   },
   "1 check found something": "1 comprobación encontró algo",
   "1 member": "1 miembro",
@@ -1510,9 +1510,6 @@
   "Nothing is being fetched right now.": "Ahora mismo no se está obteniendo nada.",
   "pages you saved": "páginas que guardaste",
   "Queued": "En cola",
-  "Queuing downloads… {done}/{total}": "Añadiendo descargas a la cola… {done}/{total}",
-  "Downloading in the background": "Descargando en segundo plano",
-  "Preparing for offline reading…": "Preparando para leer sin conexión…",
   "random series": "serie al azar",
   "Refresh library": "Actualizar la biblioteca",
   "Retrying failed chapters": "Reintentando capítulos fallidos",
@@ -4860,8 +4857,5 @@
   "Download speed": "Velocidad de descarga",
   "{rate}/s": "{rate}/s",
   "Couldn’t save the chapter for offline reading. Retry to use the copy already on this device.": "No se pudo guardar el capítulo para leerlo sin conexión. Vuelve a intentarlo para usar la copia que ya está en este dispositivo.",
-  "Current chapter": "Capítulo actual",
-  "Reconnecting to the downloader on this device…": "Reconectando con el gestor de descargas de este dispositivo…",
-  "Checking progress… Downloads may still be running in the background.": "Comprobando el progreso… Es posible que las descargas sigan en segundo plano.",
-  "Could not reconnect to the downloader on this device. Try again.": "No se pudo reconectar con el gestor de descargas de este dispositivo. Inténtalo de nuevo."
+  "Current chapter": "Capítulo actual"
 }
