@@ -116,7 +116,10 @@ final class ReaderLifecycleTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
-    private func withPreparedReader(_ check: (ReaderModel, WKWebView) async throws -> Void) async throws {
+    private func withPreparedReader(
+        localProbe: @escaping @MainActor (Gateway) async -> Bool = { await $0.isReachable() },
+        _ check: (ReaderModel, WKWebView) async throws -> Void
+    ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = ProfileStore(root: root)
         let profile = try store.profile(for: URL(string: "https://127.0.0.1:9")!, in: .init())
@@ -124,16 +127,18 @@ final class ReaderLifecycleTests: XCTestCase {
         let cache = AssetCache(root: store.directory(for: profile).appendingPathComponent("ui"))
         let ui = try await cache.prepare(client: ReaderFixture(revision: "recovery")) { _, _ in }
         try await cache.confirm(ui)
-        let model = ReaderModel(root: root, assetClient: { _ in UnavailableReaderFixture() })
+        let model = ReaderModel(root: root, assetClient: { _ in UnavailableReaderFixture() }, localProbe: localProbe)
         do {
             await model.restore()
             try await waitForPath(model, "/")
             try await check(model, XCTUnwrap(model.webView))
             XCTAssertNil(model.error)
-            let cookies = await model.webView?.configuration.websiteDataStore.httpCookieStore.allCookies()
-            XCTAssertTrue(cookies?.first { $0.name == "uchiyomi_gateway" }?.isHTTPOnly == true)
-            let visible = try await model.webView?.evaluateJavaScript("document.cookie.includes('uchiyomi_gateway=')") as? Bool
-            XCTAssertEqual(visible, false)
+            if !model.addingServer {
+                let cookies = await model.webView?.configuration.websiteDataStore.httpCookieStore.allCookies()
+                XCTAssertTrue(cookies?.first { $0.name == "uchiyomi_gateway" }?.isHTTPOnly == true)
+                let visible = try await model.webView?.evaluateJavaScript("document.cookie.includes('uchiyomi_gateway=')") as? Bool
+                XCTAssertEqual(visible, false)
+            }
         } catch {
             await model.addServer()
             try? KeychainCookieVault(profileID: profile.id).remove()
@@ -154,6 +159,78 @@ final class ReaderLifecycleTests: XCTestCase {
         await store.deleteCookie(cookie)
         let remaining = await store.allCookies()
         XCTAssertFalse(remaining.contains { $0.name == cookie.name })
+    }
+
+    func testOverlappingResumesRecoverLostListenerWithoutReloading() async throws {
+        let disconnected = expectation(description: "Local listener stopped")
+        let overlapping = expectation(description: "Second resume started")
+        var probes = 0
+        try await withPreparedReader(localProbe: { gateway in
+            probes += 1
+            guard probes == 1 else { return false }
+            await gateway.stop()
+            disconnected.fulfill()
+            await self.fulfillment(of: [overlapping], timeout: 5)
+            return false
+        }) { model, view in
+            _ = try await view.evaluateJavaScript("history.pushState(null, '', '/reader/?book=1'); window.currentPage = 12")
+            model.suspend()
+            let first = Task { await model.resume() }
+            await fulfillment(of: [disconnected], timeout: 5)
+            overlapping.fulfill()
+            await model.resume()
+            await first.value
+            XCTAssertEqual(probes, 1)
+            XCTAssertTrue(model.webView === view)
+            let retained = try await view.evaluateJavaScript("location.pathname + location.search === '/reader/?book=1' && window.currentPage === 12") as? Bool
+            XCTAssertEqual(retained, true)
+            let status = try await view.callAsyncJavaScript("""
+                return (await fetch('/downloads/', {cache: 'no-store'})).status
+                """, arguments: [:], in: nil, contentWorld: .page) as? Int
+            XCTAssertEqual(status, 200)
+            await model.resume()
+            XCTAssertEqual(probes, 1, "Already in the foreground")
+        }
+    }
+
+    func testConnectionErrorDistinguishesLocalReaderFromRemoteServer() async throws {
+        try await withPreparedReader { model, view in
+            let local = try XCTUnwrap(view.url)
+            let remote = try XCTUnwrap(URL(string: "https://example.org/"))
+            func failure(_ url: URL) -> NSError {
+                NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost,
+                        userInfo: [NSURLErrorFailingURLErrorKey: url])
+            }
+            model.navigationFailed(view, error: failure(local))
+            XCTAssertTrue(model.error?.contains("reader on this device") == true)
+            model.navigationFailed(view, error: failure(remote))
+            XCTAssertEqual(model.error, failure(remote).localizedDescription)
+            model.error = nil
+        }
+    }
+
+    func testRetiringReaderDuringProbeCannotRestartItsListener() async throws {
+        let probing = expectation(description: "Local probe pending")
+        let retired = expectation(description: "Reader closed")
+        var oldGateway: Gateway?
+        try await withPreparedReader(localProbe: { gateway in
+            oldGateway = gateway
+            probing.fulfill()
+            await self.fulfillment(of: [retired], timeout: 5)
+            return false
+        }) { model, _ in
+            model.suspend()
+            let resume = Task { await model.resume() }
+            await fulfillment(of: [probing], timeout: 5)
+            await model.addServer()
+            retired.fulfill()
+            await resume.value
+            XCTAssertNil(model.webView)
+            let gateway = try XCTUnwrap(oldGateway)
+            let reachable = await gateway.isReachable()
+            XCTAssertFalse(reachable, "A retired reader must not reclaim its port")
+            await gateway.stop()
+        }
     }
 
     func testResumeRestoresGatewayCookieWithoutReloading() async throws {

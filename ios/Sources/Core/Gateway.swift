@@ -47,6 +47,36 @@ final class Gateway: @unchecked Sendable {
         self.transfers = transfers
     }
 
+    // An NWListener can still report ready after suspension even if new connections fail.
+    // Check the actual loopback path. An anonymous request must reach our local access
+    // check, without sending a reader token or asking the remote server for anything.
+    func isReachable() async -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 2
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (bytes, response) = try await session.bytes(from: policy.profile.localOrigin, delegate: ProbeDelegate())
+            guard (response as? HTTPURLResponse)?.statusCode == 403 else { return false }
+            var body = Data()
+            for try await byte in bytes {
+                guard body.count < 128 else { return false }
+                body.append(byte)
+            }
+            return try JSONDecoder().decode([String: String].self, from: body)["error"] == "local_access_denied"
+        } catch { return false }
+    }
+
+    private final class ProbeDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     func start() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
@@ -71,6 +101,7 @@ final class Gateway: @unchecked Sendable {
                             self.ready = true
                             self.finishStarting()
                         case .failed(let error):
+                            self.ready = false
                             self.finishStarting(error)
                             listener?.cancel()
                         case .cancelled:
