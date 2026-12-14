@@ -150,4 +150,16 @@ struct DownloadActivityTests {
         let next = try #require(await captured.events.last?.0)
         #expect(next.id != first.id && next.total == 1 && !next.finished)
     }
+
+    @Test func restoringUncheckpointedJobsDoesNotStartForegroundTracking() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var starts: [Bool] = []
+        let reporter = DownloadActivityReporter(root: root, jobs: [job()], queue: .init(label: "restore")) { _, start in
+            starts.append(start)
+        }
+        await reporter.delivery?.value
+        #expect(starts == [false])
+    }
 }
