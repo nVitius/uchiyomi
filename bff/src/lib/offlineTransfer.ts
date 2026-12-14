@@ -29,7 +29,7 @@ export function readTransferGrant(authorization?: string): Grant | null {
   return grant.expires > Date.now() ? grant : null;
 }
 
-interface BundlePage { number: number; contentVersion?: string }
+export interface BundlePage { number: number; contentVersion?: string }
 interface BundleManifest { pages: BundlePage[]; pageCount: number; ownerId: string; bookId: string }
 
 function lengthFrame(length: number): Buffer {
@@ -38,7 +38,11 @@ function lengthFrame(length: number): Buffer {
   return frame;
 }
 
-export function chapterBundle(manifest: BundleManifest, readPage: (page: BundlePage) => Promise<Buffer>): AsyncGenerator<Buffer> {
+export function chapterBundle(
+  manifest: BundleManifest,
+  readPage: (page: BundlePage) => Promise<Buffer>,
+  close?: () => Promise<void>,
+): AsyncGenerator<Buffer> {
   const pages = manifest.pages;
   if (!pages.length || pages.length !== manifest.pageCount || pages.length > MAX_ARCHIVE_ENTRIES ||
       pages.some((page, index) => page.number !== index + 1))
@@ -53,13 +57,18 @@ export function chapterBundle(manifest: BundleManifest, readPage: (page: BundleP
     yield lengthFrame(json.length);
     yield json;
     let size = 8 + json.length;
-    for (const page of pages) {
-      const bytes = await readPage(page);
-      size += 4 + bytes.length;
-      if (!bytes.length || bytes.length > MAX_PAGE_BYTES || size > MAX_BUNDLE_BYTES)
-        throw new Error('invalid_chapter_size');
-      yield lengthFrame(bytes.length);
-      yield bytes;
+    try {
+      for (const page of pages) {
+        const bytes = await readPage(page);
+        size += 4 + bytes.length;
+        if (!bytes.length || bytes.length > MAX_PAGE_BYTES || size > MAX_BUNDLE_BYTES)
+          throw new Error('invalid_chapter_size');
+        yield lengthFrame(bytes.length);
+        yield bytes;
+      }
+    } finally {
+      // Readable.from also closes the generator when a client disconnects.
+      await close?.();
     }
   })();
 }

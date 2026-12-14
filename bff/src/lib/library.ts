@@ -387,15 +387,28 @@ export async function cbzPageAt(
     const name = names[index];
     return name ? { name, bytes: await rarExtract(ex, name), total: names.length } : null;
   }
+  const archive = openZipPages(path);
+  try { return await archive.read(index); }
+  finally { await archive.close(); }
+}
+
+/** A CBZ transfer can share its sorted directory while still inflating only the requested page. */
+function openZipPages(path: string) {
   const zip = new StreamZip.async({ file: path });
-  try {
-    const entries = await zip.entries();
-    const names = zipPageNames(entries);
-    const name = names[index];
-    return name ? { name, bytes: await zipEntryCapped(zip, name), total: names.length } : null;
-  } finally {
-    await zip.close();
-  }
+  const listing: Promise<string[]> = zip.entries().then(zipPageNames);
+  return {
+    async read(index: number) {
+      const names = await listing;
+      const name = names[index];
+      return name ? { name, bytes: await zipEntryCapped(zip, name), total: names.length } : null;
+    },
+    close: (): Promise<void> => zip.close(),
+  };
+}
+
+export function openChapterPages(path: string) {
+  if (chapterKind(path) === 'zip') return openZipPages(path);
+  return { read: (index: number) => cbzPageAt(path, index), close: async () => {} };
 }
 
 /** Real pixel dimensions of every page (CBZ/CBR/folder). The reader needs these to reserve the right height

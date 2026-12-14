@@ -10,7 +10,7 @@ import { authenticate, userIdOf, roleOf, REFRESH_COOKIE, validateRefreshToken, w
 
 import { Readable } from 'node:stream';
 import { issueTransferGrant, readTransferGrant, chapterBundle } from '../lib/offlineTransfer';
-import { offlinePageBytes } from './images';
+import { offlinePageReader } from './images';
 import { clientZone } from '../lib/clientAddr';
 
 async function downloadableBook(ctx: ViewCtx, id: string, reply: FastifyReply) {
@@ -131,7 +131,8 @@ export default async function downloadRoutes(app: FastifyInstance) {
     const book = await downloadableBook(ctx, grant.bookId, reply);
     if (!book) return reply;
     const manifest = { ...await downloadManifest(ctx, grant.ownerId, grant.bookId, book), ownerId: grant.ownerId };
-    const bundle = chapterBundle(manifest, page => offlinePageBytes(ctx, grant.bookId, page.number, page.contentVersion));
+    const reader = offlinePageReader(ctx, grant.bookId);
+    const bundle = chapterBundle(manifest, reader.read, reader.close);
     return reply.type('application/octet-stream').send(Readable.from(bundle, { objectMode: false }));
   });
   await app.register(authenticatedDownloads);
