@@ -34,6 +34,11 @@ export async function sheetNavigationWalk({ page, base, seriesHref, ok, bad, sho
     await page.keyboard.press('Enter');
     await page.waitForSelector('input[name="offline-range"]:checked:focus');
     if (await page.$eval('#offline-count', el => el.value) !== '2') bad('keyboard entry did not replace the chapter count');
+    await page.click('[data-shell-sheet] button[aria-label="More"]');
+    await page.waitForSelector('input[value="next"][aria-label="Next 3 chapters"]');
+    await page.click('input[name="offline-range"][value="first"]');
+    await page.waitForSelector('input[name="offline-range"][value="first"]:checked');
+    if (await page.$eval('#offline-count', el => el.value) !== '10') bad('typing or incrementing Next also changed First');
     const choose = await page.waitForSelector('::-p-aria(Choose chapters[role="button"])');
     await choose.click();
     const back = await page.waitForSelector('[data-shell-sheet] button[aria-label="Back"]:focus');
