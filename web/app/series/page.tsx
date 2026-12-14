@@ -1920,17 +1920,20 @@ function SeriesInner() {
     </div>
   );
 
-  const span = series && catalog && !mostlyVolumes ? numberingSpan(catalog.content, series.booksCount) : null;
+  // Match the list and Continue button. Avoid flashing full-series totals while local copies load.
+  const headerCount = onDevice ? books?.content.length : series?.booksCount;
+  const headerUnread = onDevice ? (books ? unreadCount : 0) : (series?.yomi?.unread ?? series?.booksUnreadCount ?? 0);
+  const span = books && headerCount && !mostlyVolumes ? numberingSpan(books.content, headerCount) : null;
   const metaBits: ReactNode[] = [
     // v0.100.0 (#338): each name on the author line opens the Library showing that person's series. Only the author's: the
     // publisher shown in its place when there is none names no one the Library could list.
     meta?.author ? <AuthorLinks line={meta.author} />
       : author ? <span className="text-fog-300">{tr('by {author}', { author: `\u2068${author}\u2069` })}</span> : null,
     meta?.status ? <span className="capitalize">{statusText(meta.status)}</span> : null,
-    series ? <>{bookCountText(series.booksCount, mostlyVolumes)}</> : null,
+    headerCount !== undefined ? <>{bookCountText(headerCount, mostlyVolumes)}</> : null,
     // Their numbers, when they do not run 1 to the count (half chapters, a chapter 0, gaps): "149 chapters · Ch. 0–129".
     span ? <>{tr('Ch. {a}–{b}', span)}</> : null,
-    (series?.yomi?.unread ?? series?.booksUnreadCount ?? 0) > 0 ? <span className="text-accent">{tr('{n} unread', { n: series!.yomi?.unread ?? series!.booksUnreadCount })}</span> : null,
+    headerUnread > 0 ? <span className="text-accent">{tr('{n} unread', { n: headerUnread })}</span> : null,
     // "{n} behind" used to sit here; the supply line under the title carries that count now ("4 not here
     // yet"), with the source and the groups beside it, and one line saying it is enough.
     updatedAt ? <>{tr('Updated {ago}', { ago: relativeTime(updatedAt) })}</> : null,
