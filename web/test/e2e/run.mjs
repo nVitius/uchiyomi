@@ -214,8 +214,10 @@ try {
       const dl = await page.evaluate(() => ({
         server: /On the server|Downloading now/.test(document.body.innerText || '') || !!document.querySelector('[data-downloads-view]'),
         pointer: !!document.querySelector('[data-server-downloads-pointer] a[href*="view=downloads"]'),
+        deviceLink: !!document.querySelector('main header a[href*="view=device"]'),
       }));
       if (dl.server) bad('the Offline tab still shows the server\'s downloads');
+      else if (dl.deviceLink) bad('the Offline header duplicates the device Library destination');
       else if (!dl.pointer) bad('the Offline tab does not point to Library -> Downloads');
       else ok('the Offline tab is this device only, and points to Library -> Downloads');
     }
@@ -698,6 +700,7 @@ try {
         signedOut: !!document.querySelector('input[type=password]'),
         device: location.pathname === '/library/' && new URLSearchParams(location.search).get('view') === 'device',
         series: document.querySelectorAll('[data-device-series]').length,
+        manage: !!document.querySelector('[data-device-library] a[href="/downloads/"]'),
         pointer: !!document.querySelector('[data-server-downloads-pointer], [data-view-tab=downloads]'),
       }));
       page.off('request', countJobs);
@@ -706,6 +709,7 @@ try {
       await shot('26-coldboot-library');
       if (home.signedOut) bad('a cold boot with no network showed the sign-in page');
       else if (!home.device) bad('a cold boot with no network did not open the device Library');
+      else if (!home.manage) bad('the device Library has no Manage downloads link');
       else if (!home.series) bad('the device Library listed no series — the identity was not restored');
       else ok('a cold boot with no network opens the saved series');
 

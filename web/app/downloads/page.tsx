@@ -22,7 +22,7 @@ import { t as tr } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { isDesktop, serverReachableHint } from '@/lib/desktop';
 import { canDownload, useAuth } from '@/lib/auth';
-import { DEVICE_LIBRARY, downloadsHref } from '@/lib/libraryView';
+import { downloadsHref } from '@/lib/libraryView';
 
 function hasSize(chapter: OfflineChapter): boolean {
   return chapter.sizeMeasured === true;
@@ -181,9 +181,6 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           {!online && <span className="inline-flex items-center gap-1 text-accent"><IcWifiOff width={13} height={13} /> {tr('offline')}</span>}
         </div>
         {loaded && <OfflineStorageMeter savedBytes={totalBytes} estimate={usage} />}
-        <Link href={DEVICE_LIBRARY} className="mt-2 inline-flex min-h-9 items-center text-sm font-medium text-accent">
-          {tr('On this device')}
-        </Link>
       </header>
 
       {/* This page is this device's copies, and only them (v0.49.0). What the server fetches moved to Library ->

@@ -36,9 +36,14 @@ A cold offline launch with a valid saved identity SHALL open the local collectio
 - **WHEN** the prior reader has signed out or the offline grace has expired
 - **THEN** no saved series or reader links are exposed before sign-in
 
+#### Scenario: Move between reading and management
+- **WHEN** an offline reader chooses Manage downloads from the device collection
+- **THEN** Offline opens with its management controls
+- **AND** choosing Library in the main navigation returns to the device collection
+
 #### Scenario: Older native host
 - **WHEN** the native navigation bridge has no offline Library capability
-- **THEN** the existing Offline destination remains usable and the manager links back to the device collection
+- **THEN** the existing Offline destination remains usable
 
 #### Scenario: Reconnect during browsing
 - **WHEN** the same reader regains connectivity while browsing On this device

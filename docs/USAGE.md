@@ -4158,8 +4158,9 @@ grid or list layout you use online, or pick up a series under **Keep reading**. 
 chapters and your progress. **Continue** uses your saved position. Only chapters on this device appear in
 the local reading sequence. A saved page stands in for a cover when the thumbnail is unavailable.
 
-**Manage downloads** opens the existing **Offline** tab, where you can sync or remove copies. Follow
-**On this device** to get back to reading. **Library → Downloads** still shows what the server is fetching.
+**Manage downloads** opens the **Offline** tab, where you can sync or remove copies. To browse saved
+series again, choose **Library** in the main navigation. While online, select **On this device** there.
+**Library → Downloads** still shows what the server is fetching.
 
 **Opening the app without a connection** takes you straight to **Library → On this device** while your saved
 login is valid. The banner names the account in use. Server features stay dimmed until you reconnect. Once
