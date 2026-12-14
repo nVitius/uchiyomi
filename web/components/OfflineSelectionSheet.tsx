@@ -65,6 +65,11 @@ function ChapterChecklist({ books, ascending, saved, queued, picked, onToggle }:
   );
 }
 
+function chapterCount(draft: string) {
+  const count = Number(draft);
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
 export function OfflineSelectionSheet({ title, books, ascending, reading, saved, queued, onSave, onClose }: ChapterListProps & {
   title: string;
   reading: ContinueChoice;
@@ -73,7 +78,7 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
 }) {
   const [initial] = useState(savedOfflineSelection);
   const [range, setRange] = useState(initial.range);
-  const [draft, setDraft] = useState(String(initial.count));
+  const [drafts, setDrafts] = useState(() => ({ next: String(initial.next), first: String(initial.first) }));
   const [saving, setSaving] = useState(false);
   const [manual, setManual] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -90,20 +95,24 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
     return next;
   });
   const limited = range === 'next' || range === 'first';
-  const count = Number(draft);
-  const valid = Number.isSafeInteger(count) && count > 0;
+  const next = chapterCount(drafts.next);
+  const first = chapterCount(drafts.first);
+  const count = range === 'first' ? first : next;
+  const valid = count > 0;
+  const setDraft = (text: string) => {
+    if (limited) setDrafts(previous => ({ ...previous, [range]: text }));
+  };
   const todo = chaptersToSave(books, reading, saved, queued, manual ? { range: 'manual', picked } : { range, count });
-  const n = valid ? count : '…';
   const choices: [OfflineRange, string][] = [
-    ['next', count === 1 ? tr('Next chapter') : tr('Next {n} chapters', { n })],
-    ['first', count === 1 ? tr('First chapter') : tr('First {n} chapters', { n })],
+    ['next', next === 1 ? tr('Next chapter') : tr('Next {n} chapters', { n: next || '…' })],
+    ['first', first === 1 ? tr('First chapter') : tr('First {n} chapters', { n: first || '…' })],
     ['unread', tr('All unread')], ['all', tr('All chapters')],
   ];
   const save = async () => {
     if (saving || !todo.length) return;
     setSaving(true);
     if (await onSave(todo.map(book => book.id))) {
-      if (!manual) rememberOfflineSelection({ range, count });
+      if (!manual) rememberOfflineSelection({ range, next, first });
       onClose();
     } else {
       setSaving(false);
@@ -146,8 +155,8 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
                   <input ref={selected ? initialFocus : undefined} type="radio" name="offline-range" value={value}
                     aria-label={label} checked={selected} className="absolute inset-0 size-full cursor-pointer opacity-0"
                     onChange={() => {
+                      if (limited && !valid) setDraft(String(initial[range]));
                       setRange(value);
-                      if (!valid) setDraft(String(initial.count));
                     }} />
                   <IcCheck width={18} height={18} strokeWidth={2.5} aria-hidden
                     className={`pointer-events-none shrink-0 text-accent ${selected ? '' : 'invisible'}`} />
@@ -155,7 +164,7 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
                     {/* The selected phrase doubles as a direct-entry target. Keep its space while editing. */}
                     <span className="relative flex min-h-11 min-w-0 items-center">
                       <input id="offline-count" type="number" aria-label={tr('Number of chapters')} min={1} step="1" inputMode="numeric"
-                        value={draft} onChange={event => setDraft(event.target.value)} aria-invalid={!valid}
+                        value={drafts[value]} onChange={event => setDraft(event.target.value)} aria-invalid={!valid}
                         onFocus={event => event.currentTarget.select()}
                         onKeyDown={event => { if (event.key === 'Enter') initialFocus.current?.focus(); }}
                         className="field peer absolute inset-0 h-11 px-2 text-base opacity-0 focus:opacity-100" />

@@ -74,21 +74,35 @@ test('the initial sheet previews the new chapter count and offers manual selecti
   }
 });
 
-test('preferences store the preset and count locally, with a safe default for stale or inaccessible storage', () => {
+test('preferences remember both counts, migrate the shared count and handle unavailable storage', () => {
   const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   let value = 'invalid';
   try {
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
       getItem: () => value, setItem: (_: string, v: string) => { value = v; },
     }});
-    assert.deepEqual(savedOfflineSelection(), { range: 'next', count: 10 });
-    rememberOfflineSelection({ range: 'first', count: 3 });
-    assert.deepEqual(savedOfflineSelection(), { range: 'first', count: 3 });
+    const defaults = { range: 'next', next: 10, first: 10 };
+    assert.deepEqual(savedOfflineSelection(), defaults);
+    value = '{"range":"first","count":7}';
+    assert.deepEqual(savedOfflineSelection(), { range: 'first', next: 7, first: 7 });
+    rememberOfflineSelection({ range: 'first', next: 3, first: 1 });
+    assert.deepEqual(savedOfflineSelection(), { range: 'first', next: 3, first: 1 });
+    const books = [chapter(1), chapter(2), chapter(3)];
+    const html = renderToStaticMarkup(createElement(OfflineSelectionSheet, {
+      title: 'Series', books, reading: continueChoice(books, () => true), saved: new Set<string>(), queued: new Set<string>(),
+      onSave: async () => false, ascending: true, onClose: () => {},
+    }));
+    assert.match(html, /aria-label="Next 3 chapters"/);
+    assert.match(html, /aria-label="First chapter"/);
+    assert.match(html, /id="offline-count"[^>]*value="1"/);
+    assert.ok(html.includes('Save 1 chapter'));
     value = '{"range":"all","count":-1}';
-    assert.deepEqual(savedOfflineSelection(), { range: 'next', count: 10 });
+    assert.deepEqual(savedOfflineSelection(), defaults);
+    value = '{"range":"next","next":2,"first":0}';
+    assert.deepEqual(savedOfflineSelection(), defaults);
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('blocked'); } });
-    assert.doesNotThrow(() => rememberOfflineSelection({ range: 'all', count: 1 }));
-    assert.deepEqual(savedOfflineSelection(), { range: 'next', count: 10 });
+    assert.doesNotThrow(() => rememberOfflineSelection({ range: 'all', next: 3, first: 1 }));
+    assert.deepEqual(savedOfflineSelection(), defaults);
   } finally {
     if (before) Object.defineProperty(globalThis, 'localStorage', before);
     else Reflect.deleteProperty(globalThis, 'localStorage');

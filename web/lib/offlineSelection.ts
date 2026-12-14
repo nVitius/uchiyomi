@@ -3,20 +3,25 @@ import { inReadingOrder, type ContinueBook, type ContinueChoice } from './contin
 export type OfflineRange = 'next' | 'first' | 'unread' | 'all';
 export interface OfflineSelection { range: OfflineRange; count: number }
 
+interface OfflinePreferences { range: OfflineRange; next: number; first: number }
 const setting = 'uchiyomi.offlineSelection';
-const initial: OfflineSelection = { range: 'next', count: 10 };
+const initial: OfflinePreferences = { range: 'next', next: 10, first: 10 };
 
-export function savedOfflineSelection(): OfflineSelection {
+export function savedOfflineSelection(): OfflinePreferences {
   try {
     const value = JSON.parse(localStorage.getItem(setting) ?? 'null');
-    if (['next', 'first', 'unread', 'all'].includes(value?.range) && Number.isSafeInteger(value.count) && value.count > 0) {
-      return { range: value.range, count: value.count };
+    if (['next', 'first', 'unread', 'all'].includes(value?.range)) {
+      // Older pickers stored one shared count. Use it to seed both presets.
+      const next = value.next ?? value.count;
+      const first = value.first ?? value.count;
+      if (Number.isSafeInteger(next) && next > 0 && Number.isSafeInteger(first) && first > 0)
+        return { range: value.range, next, first };
     }
   } catch { /* The picker also works without local storage. */ }
   return initial;
 }
 
-export function rememberOfflineSelection(selection: OfflineSelection) {
+export function rememberOfflineSelection(selection: OfflinePreferences) {
   try { localStorage.setItem(setting, JSON.stringify(selection)); } catch { /* Optional device preference. */ }
 }
 

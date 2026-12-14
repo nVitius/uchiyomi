@@ -4119,15 +4119,15 @@ steps for the browser you are in.
 To save a series on this device, tap **Offline**. **Next 10 chapters** starts where the reading button would
 take you, including a chapter in progress. **First 10 chapters** starts at the beginning. Use **−** and **+**
 on the selected row, or tap its text to type a count. **All unread** and **All chapters** hide those controls.
-Switch back to **Next** or **First** to restore your count.
+**Next** and **First** each keep their own count when you switch between options.
 
 Saved and queued chapters count toward the range but are skipped when saving. The **Save** button shows how
 many new copies you'll get.
 
 Tap **Choose chapters** to search by number or title and tick chapters in your usual list order. Saved, queued
 and unavailable chapters can't be selected. **Back** returns to your preset and keeps your ticks until you close
-the sheet. Nothing queues until you tap **Save**. This device remembers the last preset you saved, even after
-you save individual chapters.
+the sheet. Nothing queues until you tap **Save**. This device remembers the last preset you saved and both
+chapter counts, even after you save individual chapters.
 
 A chapter's ⬇ still saves just that chapter. Tap **Offline** again during a transfer to see progress.
 

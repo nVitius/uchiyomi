@@ -474,19 +474,32 @@ try {
       await tapVisible(saveButton);
       const preset = range => page.waitForSelector('input[name="offline-range"][value="' + range + '"]');
       const rowTops = () => page.$$eval('input[name="offline-range"]', rows => rows.map(row => row.getBoundingClientRect().top));
-      const less = await page.waitForSelector('[data-shell-sheet] button[aria-label="Less"]');
+      await page.waitForSelector('input[name="offline-range"]:checked');
       const before = await rowTops();
-      await tapVisible(less);
-      const count = await page.$eval('#offline-count', field => field.value);
-      if (count !== '9') bad('the minus button did not decrease the default chapter count');
-      for (const range of ['unread', 'all', 'first', 'next', 'all']) {
+      const decrement = async () => tapVisible(await page.waitForSelector('[data-shell-sheet] button[aria-label="Less"]'));
+      const checkCounts = async (next, first) => {
+        const label = range => page.$eval('input[name="offline-range"][value="' + range + '"]', el => el.getAttribute('aria-label'));
+        if (await label('next') !== `Next ${next} chapters` || await label('first') !== `First ${first} chapters`)
+          bad('the chapter presets did not keep independent counts');
+      };
+      const selectPreset = async (range, expected) => {
         await tapVisible(await preset(range));
         await page.waitForSelector('input[name="offline-range"][value="' + range + '"]:checked');
-        const editable = range === 'first' || range === 'next';
         const value = await page.evaluate(() => document.querySelector('#offline-count')?.value);
-        if (value !== (editable ? count : undefined)) bad('unexpected count editor for ' + range);
+        if (value !== expected) bad('unexpected count editor for ' + range);
         if ((await rowTops()).some((y, i) => Math.abs(y - before[i]) > 0.5)) bad('offline presets moved on ' + range);
-      }
+      };
+      await decrement();
+      await checkCounts(9, 10);
+      await selectPreset('unread');
+      await selectPreset('all');
+      await selectPreset('first', '10');
+      await decrement();
+      await decrement();
+      await checkCounts(9, 8);
+      await selectPreset('next', '9');
+      await selectPreset('first', '8');
+      await selectPreset('all');
       phase = 'choosing chapters inside the download sheet';
       await tapVisible(await page.waitForSelector('::-p-aria(Choose chapters)'));
       const pick = await page.waitForSelector('[data-offline-book]:enabled');
