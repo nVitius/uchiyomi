@@ -17,12 +17,12 @@ final class DownloadTrackingTests: XCTestCase {
     private var launches: [DownloadTracking.Launch] = []
     private var starts: [DownloadTracking.Snapshot] = []
     private var samples = 0
-    private func tracker(eligible: Bool = true) -> DownloadTracking {
+    private func tracker(eligible: Bool = true, diagnosticURL: URL? = nil) -> DownloadTracking {
         DownloadTracking(eligible: { eligible }, submit: { [weak self] _, _, launch in
             self?.launches.append(launch)
         }, refresh: { [weak self] in self?.samples += 1 }, fallback: { [weak self] snapshot, start in
             if let snapshot, start { await MainActor.run { self?.starts.append(snapshot) } }
-        })
+        }, diagnosticURL: diagnosticURL)
     }
 
     private func snapshot(_ transferred: Int, bytes: Int64 = 0, expected: Int64? = nil,
@@ -79,6 +79,22 @@ final class DownloadTrackingTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
+    func testDelayedLaunchStillTracksSameBatch() async throws {
+        let tracker = tracker(), job = Job()
+        await tracker.present(snapshot(0), canStart: true)
+        let launch = try XCTUnwrap(launches.first)
+        // Simulate the scheduler launching after the former five-second cutoff.
+        try await Task.sleep(for: .milliseconds(5_200))
+        await tracker.present(snapshot(0, bytes: 7_355_795), canStart: false)
+        launch(job)
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertTrue(job.results.isEmpty)
+        XCTAssertTrue(job.subtitle.contains("0 of 4"))
+        XCTAssertTrue(job.subtitle.contains("MB"))
+        await tracker.present(snapshot(4, bytes: 20_000_000), canStart: false)
+        XCTAssertEqual(job.results, [true])
+    }
+
     func testRejectionFallsBackOnceWithCurrentCounts() async throws {
         let tracker = tracker()
         await tracker.present(snapshot(0), canStart: true)
@@ -105,9 +121,14 @@ final class DownloadTrackingTests: XCTestCase {
     }
 
     func testExpirationDoesNotRestartTrackingOrCreateASecondActivity() async throws {
-        let tracker = tracker(), job = Job()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let tracker = tracker(diagnosticURL: url), job = Job()
         await tracker.present(snapshot(0), canStart: true)
         try XCTUnwrap(launches.first)(job)
+        let launch = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual(launch["event"] as? String, "tracking")
+        await tracker.present(snapshot(0, bytes: 12345), canStart: false)
         let expire = try XCTUnwrap(job.expirationHandler)
         expire()
         for _ in 0..<100 where job.results.isEmpty { await Task.yield() }
@@ -116,6 +137,13 @@ final class DownloadTrackingTests: XCTestCase {
         await tracker.present(snapshot(3), canStart: true)
         XCTAssertEqual(launches.count, 1)
         XCTAssertTrue(starts.isEmpty)
+        let data = try Data(contentsOf: url)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(record["event"] as? String, "expired")
+        XCTAssertEqual(record["failed"] as? Int, 0)
+        XCTAssertEqual(record["receivedBytes"] as? Int, 12345)
+        XCTAssertEqual(record["knownLength"] as? Bool, false)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(id.uuidString))
     }
 
     func testCancelBeforeLaunchAndFailureOnNextBatch() async throws {

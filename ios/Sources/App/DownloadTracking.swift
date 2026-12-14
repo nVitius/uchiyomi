@@ -18,13 +18,17 @@ final class DownloadTracking {
         refresh: {
             if UIApplication.shared.applicationState != .active { BackgroundTransfers.shared.refreshProgress() }
         },
-        fallback: DownloadLiveActivity.present
+        fallback: DownloadLiveActivity.present,
+        diagnosticURL: deviceDiagnosticURL
     )
 
     private let eligible: () -> Bool
     private let submit: Submit
     private let refresh: () -> Void
     private let fallback: DownloadActivityReporter.Sink
+    private let diagnosticURL: URL?
+    private var requestedAt: TimeInterval = 0
+    private var startedAt: TimeInterval?
     private var latest: Snapshot?
     private var attempted: UUID?
     private var running: DownloadTrackingTask?
@@ -32,20 +36,29 @@ final class DownloadTracking {
     private static let title = "Tracking downloads"
     private nonisolated static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Uchiyomi", category: "DownloadTracking")
 
+    private static var deviceDiagnosticURL: URL? {
+        #if UCHI_TRACKING_DIAGNOSTICS
+        return URL.cachesDirectory.appendingPathComponent("download-tracking.json")
+        #else
+        return nil
+        #endif
+    }
+
     init(eligible: @escaping () -> Bool, submit: @escaping Submit, refresh: @escaping () -> Void,
-         fallback: @escaping DownloadActivityReporter.Sink) {
+         fallback: @escaping DownloadActivityReporter.Sink, diagnosticURL: URL? = nil) {
         self.eligible = eligible
         self.submit = submit
         self.refresh = refresh
         self.fallback = fallback
+        self.diagnosticURL = diagnosticURL
     }
 
     func present(_ snapshot: Snapshot?, canStart: Bool) async {
-        if let latest, latest.id != snapshot?.id { stop(success: false) }
+        if let latest, latest.id != snapshot?.id { stop(.withdrawn) }
         if let snapshot, latest != nil {
             latest = snapshot
             if let running { report(snapshot, to: running) }
-            if snapshot.finished { stop(success: snapshot.failed == 0) }
+            if snapshot.finished { stop(snapshot.failed == 0 ? .completed : .transferFailed) }
             return
         }
         guard let snapshot, canStart, !snapshot.finished, attempted != snapshot.id else {
@@ -60,13 +73,12 @@ final class DownloadTracking {
         await fallback(nil, false)
         let id = snapshot.id
         latest = snapshot
-        // The request is immediate-only. If the OS never delivers its handler,
-        // don't leave the batch without any feedback.
-        worker = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            self?.worker = nil
-            await self?.useFallback(for: id)
-        }
+        requestedAt = ProcessInfo.processInfo.systemUptime
+        startedAt = nil
+        record(.requested)
+        // .fail asks the scheduler to reject a request it cannot run immediately.
+        // Its launch callback can still arrive later, especially across locking.
+        // A local timer must not invalidate an accepted, still-active batch.
         submit(id, Self.subtitle(snapshot)) { [weak self] task in
             guard let self, self.latest?.id == id, self.running == nil else {
                 task?.setTaskCompleted(success: false)
@@ -82,20 +94,21 @@ final class DownloadTracking {
 
     private func useFallback(for id: UUID) async {
         guard let latest, latest.id == id, running == nil else { return }
-        stop(success: false)
+        stop(.declined)
         await fallback(latest, true)
     }
 
     private func start(_ task: DownloadTrackingTask, id: UUID) {
-        worker?.cancel()
         running = task
         task.expirationHandler = { [weak self] in
             Task { @MainActor in
                 guard let self, self.latest?.id == id else { return }
-                self.stop(success: false)
+                self.stop(.expired)
             }
         }
+        startedAt = ProcessInfo.processInfo.systemUptime
         if let latest { report(latest, to: task) }
+        record(.tracking)
         // A background session may coalesce byte callbacks. While iOS gives us
         // runtime, read its counters even if WebKit is asleep. Never estimate them.
         worker = Task { [weak self] in
@@ -106,12 +119,31 @@ final class DownloadTracking {
         }
     }
 
-    private func stop(success: Bool) {
+    private enum Event: String { case requested, tracking, declined, expired, withdrawn, completed, transferFailed }
+
+    // Device test builds retain only the latest transition. No server, account,
+    // chapter or batch identifiers are included.
+    private func record(_ event: Event) {
+        guard let diagnosticURL, let latest else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let values: [String: Any] = [
+            "event": event.rawValue, "elapsed": now - requestedAt,
+            "trackingSeconds": startedAt.map { now - $0 } ?? 0,
+            "background": UIApplication.shared.applicationState != .active,
+            "transferred": latest.transferred, "failed": latest.failed,
+            "receivedBytes": latest.receivedBytes, "knownLength": latest.expectedBytes != nil
+        ]
+        try? JSONSerialization.data(withJSONObject: values).write(
+            to: diagnosticURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func stop(_ event: Event) {
         worker?.cancel()
         worker = nil
+        record(event)
         latest = nil
         running?.expirationHandler = nil
-        running?.setTaskCompleted(success: success)
+        running?.setTaskCompleted(success: event == .completed)
         running = nil
     }
 

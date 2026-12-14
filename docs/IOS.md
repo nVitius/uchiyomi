@@ -106,6 +106,8 @@ On earlier iOS versions or when iOS declines the request, **Uchiyomi downloads**
 
 The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.
 
+For device testing, add `UCHI_TRACKING_DIAGNOSTICS` to the app's Swift compilation conditions to save the latest tracking event in `Library/Caches/download-tracking.json`. The file contains timing, app state and aggregate transfer counts. An `expired` event means iOS ended tracking or the user dismissed it. Check the failed chapter count separately. This diagnostic is off by default.
+
 ## Native privacy and uploads
 
 The native HTTP cache is disabled. The gateway preserves the server's `Vary: *`, `Cache-Control: private, no-store` and `X-Uchiyomi-Private` headers. Native mode avoids service-worker registration/cache barriers/background-sync hints, while retaining foreground owner-scoped progress and v0.107's account-transition document replacement. Normal browser/PWA behavior remains unchanged.
