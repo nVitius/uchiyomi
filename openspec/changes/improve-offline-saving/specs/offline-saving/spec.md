@@ -2,7 +2,7 @@
 
 ### Requirement: Choose chapters before saving a series
 
-An idle series Offline action SHALL open a picker with Next, First, All unread, All chapters and a route to manual selection. The picker SHALL preview the first new chapter and the number of new copies before queuing.
+An idle series Offline action SHALL open a picker with Next, First, All unread, All chapters and Choose chapters. The picker SHALL preview the first new chapter and the number of new copies before queuing.
 
 #### Scenario: Continue in reading order
 - **WHEN** a reader partway through chapter 4 chooses Next 2 in a newest-first list
@@ -19,17 +19,38 @@ An idle series Offline action SHALL open a picker with Next, First, All unread, 
 - **THEN** unfinished chapters are eligible, including a chapter in progress
 - **AND** All chapters also allows completed chapters
 
+#### Scenario: Adjust a limited range
+- **WHEN** the reader selects Next or First
+- **THEN** the checked row offers decrement, increment and direct number entry
+- **AND** the Save button shows the number of eligible new copies
+
+#### Scenario: Keep the list stable without losing the custom count
+- **WHEN** the reader switches from Next 5 to All unread or All chapters
+- **THEN** the checkmark moves to the selected row and the count controls disappear without moving the presets
+- **AND** switching back to Next or First restores 5
+
 #### Scenario: Empty or invalid range
 - **WHEN** a limited range has a nonpositive or nonintegral count, or the selection has no eligible copies
 - **THEN** confirmation is disabled
 
 #### Scenario: Manual selection
-- **WHEN** the reader chooses to pick individual chapters
-- **THEN** the existing chapter selection controls open without enqueuing the preview
+- **WHEN** the reader opens Choose chapters
+- **THEN** the same sheet shows a checklist in the reader's list order, searchable by chapter number or title
+- **AND** saved, queued and pruned chapters cannot be selected
+- **AND** only Save queues the selected chapters
+
+#### Scenario: Return to presets
+- **WHEN** the reader ticks chapters and taps Back
+- **THEN** the previous preset returns
+- **AND** reopening Choose chapters in the same sheet restores the ticks
 
 ### Requirement: Local selection preference
 
 The picker SHALL remember the last successfully submitted preset and count on the device when local storage is available.
+
+#### Scenario: Save individual chapters
+- **WHEN** the reader saves chapters from the checklist
+- **THEN** the device keeps the previously saved preset and count
 
 #### Scenario: No usable preference
 - **WHEN** storage is unavailable or the saved choice is invalid

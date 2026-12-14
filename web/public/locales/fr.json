@@ -2,7 +2,7 @@
   "_meta": {
     "language": "fr",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4883
+    "strings": 4887
   },
   "1 check found something": "1 vérification a trouvé quelque chose",
   "1 member": "1 membre",
@@ -779,9 +779,13 @@
   "Replace": "Remplacer",
   "Replace…": "Remplacer…",
   "Choose chapters to save offline": "Choisir les chapitres à enregistrer hors ligne",
-  "Next {n}": "{n} suivants",
+  "Next {n} chapters": "{n} chapitres suivants",
+  "First chapter": "Premier chapitre",
+  "First {n} chapters": "{n} premiers chapitres",
   "All unread": "Tous les non lus",
   "All chapters": "Tous les chapitres",
+  "Choose chapters": "Choisir les chapitres",
+  "No matching chapters": "Aucun chapitre ne correspond",
   "Number of chapters": "Nombre de chapitres",
   "Enter a positive whole number": "Saisis un nombre entier positif",
   "Starting with {chapter}": "À partir de {chapter}",

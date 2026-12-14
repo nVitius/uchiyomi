@@ -1357,11 +1357,6 @@ function SeriesInner() {
   };
 
   const openOfflinePicker = () => setChoosingOffline(true);
-  const pickChapters = () => {
-    setChoosingOffline(false);
-    setSelecting(true);
-    requestAnimationFrame(() => chaptersTop.current?.scrollIntoView({ block: 'start' }));
-  };
 
   // ---- select mode -------------------------------------------------------------------------------
   const togglePickBook = (bookId: string) =>
@@ -2354,7 +2349,7 @@ function SeriesInner() {
       )}
       {choosingOffline && books && (
         <OfflineSelectionSheet title={title} books={books.content} reading={reading} saved={downloaded} queued={queuedBookIds}
-          onSave={saveOffline} onManual={pickChapters} onClose={() => setChoosingOffline(false)} />
+          ascending={asc} onSave={saveOffline} onClose={() => setChoosingOffline(false)} />
       )}
       {collecting && <CollectionSheet seriesId={id} onClose={() => setCollecting(false)} />}
       {addingLang && series && (

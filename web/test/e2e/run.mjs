@@ -466,8 +466,29 @@ try {
       phase = 'queuing the series';
       const saveButton = await page.waitForSelector('::-p-aria(Choose chapters to save offline)');
       await tapVisible(saveButton);
-      const all = await page.waitForSelector('input[name="offline-range"][value="all"]');
-      await tapVisible(all);
+      const preset = range => page.waitForSelector('input[name="offline-range"][value="' + range + '"]');
+      const rowTops = () => page.$$eval('input[name="offline-range"]', rows => rows.map(row => row.getBoundingClientRect().top));
+      const less = await page.waitForSelector('[data-shell-sheet] button[aria-label="Less"]');
+      const before = await rowTops();
+      await tapVisible(less);
+      const count = await page.$eval('#offline-count', field => field.value);
+      if (count !== '9') bad('the minus button did not decrease the default chapter count');
+      for (const range of ['unread', 'all', 'first', 'next', 'all']) {
+        await tapVisible(await preset(range));
+        const editable = range === 'first' || range === 'next';
+        const value = await page.evaluate(() => document.querySelector('#offline-count')?.value);
+        if (value !== (editable ? count : undefined)) bad('unexpected count editor for ' + range);
+        if ((await rowTops()).some((y, i) => Math.abs(y - before[i]) > 0.5)) bad('offline presets moved on ' + range);
+      }
+      phase = 'choosing chapters inside the download sheet';
+      await tapVisible(await page.waitForSelector('::-p-aria(Choose chapters)'));
+      const pick = await page.waitForSelector('[data-offline-book]:enabled');
+      await tapVisible(pick);
+      if (!await page.$('[data-offline-book]:checked') || firstManifest) bad('a manual choice should wait for confirmation');
+      await tapVisible(await page.waitForSelector('[data-shell-sheet] button[aria-label="Back"]'));
+      await page.waitForSelector('input[name="offline-range"][value="all"]:checked');
+      if (firstManifest || await page.$('[data-selection-toolbar]')) bad('the picker changed the series selection or queued early');
+      phase = 'queuing the series';
       const confirm = await page.waitForSelector('[data-offline-save-confirm]');
       await tapVisible(confirm);
       phase = 'opening the queued download';
