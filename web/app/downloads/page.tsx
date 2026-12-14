@@ -32,26 +32,6 @@ function savedSize(chapters: OfflineChapter[]): number | null {
   return chapters.reduce((total, chapter) => total + chapter.totalBytes, 0);
 }
 
-// Match the series page's toolbar clearance, including when translated buttons wrap.
-function SelectionRoom() {
-  const { toolbarHeight } = useLayers();
-  return <div aria-hidden style={{ height: `calc(${toolbarHeight}px + env(safe-area-inset-bottom) + 1rem)` }} />;
-}
-
-function SelectionCheck({ checked, partial = false, label, onChange, row = false }: {
-  checked: boolean; partial?: boolean; label: string; onChange: () => void; row?: boolean;
-}) {
-  return (
-    <label className={`grid size-11 shrink-0 cursor-pointer place-items-center ${row ? 'after:absolute after:inset-0' : ''}`}>
-      <input type="checkbox" className="peer sr-only" aria-label={label} checked={checked}
-        ref={input => { if (input) input.indeterminate = partial; }} onChange={onChange} />
-      <span aria-hidden className="grid size-6 place-items-center rounded-full border border-ink-500 text-black peer-checked:border-accent peer-checked:bg-accent peer-indeterminate:border-accent peer-indeterminate:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-ink-900">
-        {partial ? <span className="h-0.5 w-3 rounded bg-current" /> : checked && <IcCheck width={15} height={15} />}
-      </span>
-    </label>
-  );
-}
-
 export default function DownloadsPage() {
   const { user, status } = useAuth();
   return <DeviceDownloads key={user?.id} user={user} status={status} />;
@@ -359,5 +339,25 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
         />
       )}
     </div>
+  );
+}
+
+// Match the series page's toolbar clearance, including when translated buttons wrap.
+function SelectionRoom() {
+  const { toolbarHeight } = useLayers();
+  return <div aria-hidden style={{ height: `calc(${toolbarHeight}px + env(safe-area-inset-bottom) + 1rem)` }} />;
+}
+
+function SelectionCheck({ checked, partial = false, label, onChange, row = false }: {
+  checked: boolean; partial?: boolean; label: string; onChange: () => void; row?: boolean;
+}) {
+  return (
+    <label className={`grid size-11 shrink-0 cursor-pointer place-items-center ${row ? 'after:absolute after:inset-0' : ''}`}>
+      <input type="checkbox" className="peer sr-only" aria-label={label} checked={checked}
+        ref={input => { if (input) input.indeterminate = partial; }} onChange={onChange} />
+      <span aria-hidden className="grid size-6 place-items-center rounded-full border border-ink-500 text-black peer-checked:border-accent peer-checked:bg-accent peer-indeterminate:border-accent peer-indeterminate:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-ink-900">
+        {partial ? <span className="h-0.5 w-3 rounded bg-current" /> : checked && <IcCheck width={15} height={15} />}
+      </span>
+    </label>
   );
 }
