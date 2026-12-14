@@ -46,6 +46,8 @@ final class ReaderModel: NSObject, ObservableObject {
     private var outageProfileID: UUID?
     private var outageMonitorTask: Task<Void, Never>?
     private var foreground = true
+    private let localProbe: @MainActor (Gateway) async -> Bool
+    private var resumeTask: Task<Void, Never>?
     private lazy var store = ProfileStore(root: root)
     private var catalog = ProfileStore.Catalog()
 
@@ -53,10 +55,12 @@ final class ReaderModel: NSObject, ObservableObject {
          startupTimeout: UInt64 = 30_000_000_000,
          assetClient: ((RemoteClient) -> any AssetFetching)? = nil,
          outageRetryInterval: UInt64 = 30_000_000_000,
+         localProbe: @escaping @MainActor (Gateway) async -> Bool = { await $0.isReachable() },
          serverProbe: @escaping @Sendable (URL) async -> ServerAvailability = { await ServerAvailability.check($0) }) {
         self.root = root
         self.startupTimeout = startupTimeout
         self.assetClient = assetClient
+        self.localProbe = localProbe
         self.serverProbe = serverProbe
         self.outageRetryInterval = outageRetryInterval
     }
@@ -108,6 +112,7 @@ final class ReaderModel: NSObject, ObservableObject {
 
     func suspend() {
         foreground = false
+        resumeTask?.cancel(); resumeTask = nil
         outageMonitorTask?.cancel(); outageMonitorTask = nil
     }
 
@@ -166,6 +171,7 @@ final class ReaderModel: NSObject, ObservableObject {
     @discardableResult
     private func stopReader() async -> Bool {
         readerID = UUID(); activeUI = nil
+        resumeTask?.cancel(); resumeTask = nil
         documentGETURL = nil; provisionalNavigation = nil; retryingAccess = false
         appControlsFallbackTask?.cancel(); appControlsFallbackTask = nil
         appControlsDocument = UUID(); appControlsReady = false; showServerFallback = false
@@ -388,18 +394,34 @@ final class ReaderModel: NSObject, ObservableObject {
         } catch { self.error = "Could not finish removing this server. Retry to remove its remaining local data. \(error.localizedDescription)" }
     }
     func resume() async {
+        let returning = !foreground
         foreground = true
         guard !busy, let gateway else { return }
-        let readerID = self.readerID
+        if let resumeTask { await resumeTask.value; return }
+        let task = Task { await self.restoreAccess(to: gateway, checkingListener: returning) }
+        resumeTask = task
+        await task.value
+        if resumeTask == task { resumeTask = nil }
+    }
+
+    private func restoreAccess(to gateway: Gateway, checkingListener: Bool) async {
+        guard !Task.isCancelled, self.gateway === gateway else { return }
+        if checkingListener, !(await localProbe(gateway)) {
+            guard !Task.isCancelled, self.gateway === gateway else { return }
+            // Rebind just the local gateway on its saved port. The reader, its JS jobs
+            // and the separate background URLSession all stay alive.
+            await gateway.stop()
+        }
+        guard !Task.isCancelled, self.gateway === gateway else { return }
         do { try await gateway.start() } catch {
-            guard self.readerID == readerID else { return }
-            self.error = "Cannot restart the reader: \(error.localizedDescription)"
+            guard !Task.isCancelled, self.gateway === gateway else { return }
+            self.error = Self.reconnectError
             return
         }
-        guard self.readerID == readerID, let view = webView else { return }
+        guard !Task.isCancelled, self.gateway === gateway, let view = webView else { return }
         // WebKit can lose session cookies while the reader and its listener survive.
         await NativeWebView.installGatewayCookie(gateway.policy, in: view.configuration.websiteDataStore)
-        guard webView === view else { return }
+        guard !Task.isCancelled, webView === view else { return }
         startOutageMonitor(checkImmediately: true)
     }
     func reload() async {
@@ -413,8 +435,16 @@ final class ReaderModel: NSObject, ObservableObject {
         guard let profile else { return false }
         return url.scheme == "http" && url.host == "localhost" && url.port == Int(profile.port)
     }
+    private static let reconnectError = "Uchiyomi couldn’t reconnect to the reader on this device. Tap Try again."
+
     func navigationFailed(_ view: WKWebView, error: Error) {
-        guard webView === view, (error as NSError).code != NSURLErrorCancelled else { return }
+        let failure = error as NSError
+        guard webView === view, failure.code != NSURLErrorCancelled else { return }
+        if failure.domain == NSURLErrorDomain, failure.code == NSURLErrorCannotConnectToHost,
+           let url = (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? documentGETURL, isLocal(url) {
+            self.error = Self.reconnectError
+            return
+        }
         self.error = error.localizedDescription
     }
 }
