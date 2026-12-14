@@ -465,6 +465,12 @@ try {
       await page.waitForSelector('[data-chapter-rows] [id^="ch-"]');
       phase = 'queuing the series';
       const saveButton = await page.waitForSelector('::-p-aria(Choose chapters to save offline)');
+      // A moving route makes the fixed sheet relative to the series page until PageTransition
+      // removes its transform. Measure changes from switching presets once the route has settled.
+      await page.waitForFunction(el => {
+        const route = el.closest('main > div');
+        return !route || getComputedStyle(route).transform === 'none';
+      }, {}, saveButton);
       await tapVisible(saveButton);
       const preset = range => page.waitForSelector('input[name="offline-range"][value="' + range + '"]');
       const rowTops = () => page.$$eval('input[name="offline-range"]', rows => rows.map(row => row.getBoundingClientRect().top));
@@ -475,6 +481,7 @@ try {
       if (count !== '9') bad('the minus button did not decrease the default chapter count');
       for (const range of ['unread', 'all', 'first', 'next', 'all']) {
         await tapVisible(await preset(range));
+        await page.waitForSelector('input[name="offline-range"][value="' + range + '"]:checked');
         const editable = range === 'first' || range === 'next';
         const value = await page.evaluate(() => document.querySelector('#offline-count')?.value);
         if (value !== (editable ? count : undefined)) bad('unexpected count editor for ' + range);
