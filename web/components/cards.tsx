@@ -360,7 +360,7 @@ export function SeriesTile({ series, eager = false, selectable, selected, onTogg
       <div style={{ ...(tilts ? tilt.style : undefined), ...tint }}
         onPointerMove={tilts ? tilt.onPointerMove : undefined} onPointerLeave={tilts ? tilt.onPointerLeave : undefined}
         className={`grad-border relative aspect-[2/3] overflow-hidden ${corner} border border-ink-700/60 transition-all duration-300 group-hover:-translate-y-1 group-hover:shadow-glow group-active:scale-[0.97]`}>
-        <Img src={img.seriesThumb(series.id)} alt={title} eager={eager} className="h-full w-full transition-transform duration-500 group-hover:scale-[1.07]" />
+        <Img src={img.seriesThumb(series.id)} instantIfReady alt={title} eager={eager} className="h-full w-full transition-transform duration-500 group-hover:scale-[1.07]" />
         {tilts && <div aria-hidden className="pointer-events-none absolute inset-0 z-10" style={tilt.glare} />}
         {selectable && (
           <>
@@ -447,7 +447,7 @@ export function SeriesRow({ series, eager = false, selectable, selected, onToggl
     <div className={`flex items-center gap-3 rounded-2xl border p-2 pe-3 transition-colors duration-200 lg:pointer-fine:pe-12 ${
       selected ? 'border-accent/70 bg-accent/10' : 'border-ink-800/80 bg-ink-900/40 group-hover:border-ink-700 group-hover:bg-ink-850/70'}`}>
       <div style={tint} className="grad-border relative h-[4.5rem] w-12 shrink-0 overflow-hidden rounded-lg border border-ink-700/60">
-        <Img src={img.seriesThumb(series.id)} alt="" eager={eager} className="h-full w-full" />
+        <Img src={img.seriesThumb(series.id)} instantIfReady alt="" eager={eager} className="h-full w-full" />
         {selectable && (
           <span className={`absolute start-1 top-1 z-20 grid h-5 w-5 place-items-center rounded-full border text-[10px] font-bold ${
             selected ? 'border-accent bg-accent text-black' : 'border-white/50 bg-black/50 text-transparent'}`}>✓</span>
