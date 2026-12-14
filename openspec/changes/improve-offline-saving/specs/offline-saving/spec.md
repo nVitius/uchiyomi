@@ -19,9 +19,14 @@ An idle series Offline action SHALL open a picker with Next, First, All unread, 
 - **THEN** unfinished chapters are eligible, including a chapter in progress
 - **AND** All chapters also allows completed chapters
 
-#### Scenario: Show the total without losing the custom count
+#### Scenario: Adjust a limited range
+- **WHEN** the reader selects Next or First
+- **THEN** the checked row offers decrement, increment and direct number entry
+- **AND** the Save button shows the number of eligible new copies
+
+#### Scenario: Keep the list stable without losing the custom count
 - **WHEN** the reader switches from Next 5 to All unread or All chapters
-- **THEN** Number of chapters stays in place and shows the new copy count with the input and both buttons disabled
+- **THEN** the checkmark moves to the selected row and the count controls disappear without moving the presets
 - **AND** switching back to Next or First restores 5
 
 #### Scenario: Empty or invalid range

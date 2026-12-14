@@ -7,7 +7,7 @@ import { chapterLabel, chapterName } from '@/lib/format';
 import { t as tr } from '@/lib/i18n';
 import { chaptersToSave, rememberOfflineSelection, savedOfflineSelection, type OfflineRange } from '@/lib/offlineSelection';
 import type { Book } from '@/lib/types';
-import { IcChevronLeft, IcChevronRight, IcDownload, IcSearch } from './icons';
+import { IcCheck, IcChevronLeft, IcChevronRight, IcDownload, IcSearch } from './icons';
 import { Sheet } from './ui';
 
 interface ChapterListProps {
@@ -95,7 +95,8 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
   const todo = chaptersToSave(books, reading, saved, queued, manual ? { range: 'manual', picked } : { range, count });
   const n = valid ? count : '…';
   const choices: [OfflineRange, string][] = [
-    ['next', tr('Next {n}', { n })], ['first', tr('First {n}', { n })],
+    ['next', count === 1 ? tr('Next chapter') : tr('Next {n} chapters', { n })],
+    ['first', count === 1 ? tr('First chapter') : tr('First {n} chapters', { n })],
     ['unread', tr('All unread')], ['all', tr('All chapters')],
   ];
   const save = async () => {
@@ -129,37 +130,50 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
           </button>
         </div>
       }>
-      <fieldset disabled={saving} className={manual ? 'h-full min-w-0' : 'min-w-0 space-y-3 pb-3'}>
+      <fieldset disabled={saving} className={manual ? 'h-full min-w-0' : 'min-w-0 [@media(min-height:620px)]:space-y-1 [@media(min-height:620px)]:pb-1.5'}>
         <legend className="sr-only">{tr('Chapters')}</legend>
         {manual ? (
           <ChapterChecklist books={books} ascending={ascending} saved={saved} queued={queued} picked={picked} onToggle={toggle} />
         ) : <>
-          <div className="grid grid-cols-2 gap-2">
-            {choices.map(([value, label]) => (
-              <label key={value} className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border p-3 text-sm font-medium ${range === value
-                ? 'border-accent/50 bg-accent-soft text-accent' : 'border-ink-700 bg-ink-800/60 text-fog-200'}`}>
-                <input ref={range === value ? initialFocus : undefined} type="radio" name="offline-range" value={value} checked={range === value}
-                  className="shrink-0 accent-accent" onChange={() => {
-                    setRange(value);
-                    if (!valid) setDraft(String(initial.count));
-                  }} />
-                <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
-              </label>
-            ))}
+          <div className="divide-y divide-ink-600/80 overflow-hidden rounded-2xl border border-ink-700 bg-ink-800">
+            {choices.map(([value, label]) => {
+              const selected = range === value;
+              const adjustable = value === 'next' || value === 'first';
+              return (
+                <div key={value} className={`relative flex min-h-[45px] items-center gap-2 ps-3 text-sm leading-5 min-[350px]:gap-2.5 min-[350px]:text-[15px]
+                  [@media(min-height:620px)]:min-h-13 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-accent
+                  ${adjustable ? 'pe-26' : 'pe-3'} ${selected ? 'bg-accent/10 font-semibold text-fog-50' : 'text-fog-200 hover:bg-fog-50/5'}`}>
+                  <input ref={selected ? initialFocus : undefined} type="radio" name="offline-range" value={value}
+                    aria-label={label} checked={selected} className="absolute inset-0 size-full cursor-pointer opacity-0"
+                    onChange={() => {
+                      setRange(value);
+                      if (!valid) setDraft(String(initial.count));
+                    }} />
+                  <IcCheck width={18} height={18} strokeWidth={2.5} aria-hidden
+                    className={`pointer-events-none shrink-0 text-accent ${selected ? '' : 'invisible'}`} />
+                  {selected && adjustable ? <>
+                    {/* The selected phrase doubles as a direct-entry target. Keep its space while editing. */}
+                    <span className="relative flex min-h-11 min-w-0 items-center">
+                      <input id="offline-count" type="number" aria-label={tr('Number of chapters')} min={1} step="1" inputMode="numeric"
+                        value={draft} onChange={event => setDraft(event.target.value)} aria-invalid={!valid}
+                        onFocus={event => event.currentTarget.select()}
+                        onKeyDown={event => { if (event.key === 'Enter') initialFocus.current?.focus(); }}
+                        className="field peer absolute inset-0 h-11 px-2 text-base opacity-0 focus:opacity-100" />
+                      <span aria-hidden className="pointer-events-none [overflow-wrap:anywhere] peer-focus:invisible peer-hover:underline">{label}</span>
+                    </span>
+                    <div className="absolute end-2.5 flex h-8.5 items-center rtl:flex-row-reverse rounded-xl bg-fog-50/[0.06] text-lg font-normal text-fog-100 ring-1 ring-inset ring-fog-50/5">
+                      <button type="button" aria-label={tr('Less')} disabled={!valid || count <= 1}
+                        className="size-11 rounded-xl hover:text-accent disabled:opacity-40" onClick={() => setDraft(String(count - 1))}>−</button>
+                      <span aria-hidden className="h-4 w-px bg-fog-50/15" />
+                      <button type="button" aria-label={tr('More')} disabled={!valid || count >= books.length}
+                        className="size-11 rounded-xl hover:text-accent disabled:opacity-40" onClick={() => setDraft(String(count + 1))}>+</button>
+                    </div>
+                  </> : <span aria-hidden className="pointer-events-none min-w-0 [overflow-wrap:anywhere]">{label}</span>}
+                </div>
+              );
+            })}
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="offline-count" className="text-sm text-fog-200">{tr('Number of chapters')}</label>
-            <div dir="ltr" className="flex items-center gap-1">
-              <button type="button" className="btn-key size-11 text-lg" aria-label={tr('Less')} disabled={!limited || !valid || count <= 1}
-                onClick={() => setDraft(String(count - 1))}>−</button>
-              <input id="offline-count" type="number" min={limited ? 1 : 0} step="1" inputMode="numeric" disabled={!limited}
-                value={limited ? draft : todo.length} onChange={event => setDraft(event.target.value)} aria-invalid={limited && !valid}
-                className="field h-11 w-20 px-1 text-center tabular-nums disabled:text-fog-300" />
-              <button type="button" className="btn-key size-11 text-lg" aria-label={tr('More')} disabled={!limited || !valid || count >= books.length}
-                onClick={() => setDraft(String(count + 1))}>+</button>
-            </div>
-          </div>
-          <button type="button" ref={switchButton} className="flex min-h-11 w-full items-center justify-between gap-2 text-start text-sm text-accent" onClick={switchView}>
+          <button type="button" ref={switchButton} className="flex min-h-11 w-full items-center justify-between gap-2 px-1 text-start text-sm font-medium text-accent" onClick={switchView}>
             {tr('Choose chapters')}<IcChevronRight width={16} height={16} aria-hidden className="rtl:rotate-180" />
           </button>
         </>}

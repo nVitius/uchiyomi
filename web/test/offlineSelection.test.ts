@@ -67,7 +67,9 @@ test('the initial sheet previews the new chapter count and offers manual selecti
     onSave: async () => assert.fail('submitted while opening'), ascending: true, onClose: () => {},
   }));
   assert.match(html, /role="dialog" aria-modal="true" aria-label="Save offline"/);
-  for (const label of ['Next 10', 'First 10', 'All unread', 'All chapters', 'Choose chapters', 'Starting with Ch. 3', 'Save 1 chapter']) {
+  assert.equal((html.match(/name="offline-range"/g) ?? []).length, 4);
+  assert.equal((html.match(/id="offline-count"/g) ?? []).length, 1);
+  for (const label of ['Next 10 chapters', 'First 10 chapters', 'All unread', 'All chapters', 'Choose chapters', 'Starting with Ch. 3', 'Save 1 chapter']) {
     assert.ok(html.includes(label), label);
   }
 });

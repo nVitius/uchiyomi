@@ -29,7 +29,11 @@ export async function sheetNavigationWalk({ page, base, seriesHref, ok, bad, sho
     await page.keyboard.press('Enter');
     await page.waitForSelector('input[name="offline-range"]:checked:focus');
     await page.keyboard.press('Tab');
-    if (!await page.$('[data-shell-sheet] :focus')) bad('Tab left the offline presets');
+    await page.waitForSelector('#offline-count:focus');
+    await page.keyboard.type('2');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('input[name="offline-range"]:checked:focus');
+    if (await page.$eval('#offline-count', el => el.value) !== '2') bad('keyboard entry did not replace the chapter count');
     const choose = await page.waitForSelector('::-p-aria(Choose chapters[role="button"])');
     await choose.click();
     const back = await page.waitForSelector('[data-shell-sheet] button[aria-label="Back"]:focus');

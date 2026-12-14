@@ -2,7 +2,7 @@
   "_meta": {
     "language": "de",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4868
+    "strings": 4870
   },
   "1 check found something": "1 Prüfung hat etwas gefunden",
   "1 member": "1 Mitglied",
@@ -761,7 +761,9 @@
   "Replace": "Ersetzen",
   "Replace…": "Ersetzen…",
   "Choose chapters to save offline": "Kapitel zum Offline-Speichern auswählen",
-  "Next {n}": "Nächste {n}",
+  "Next {n} chapters": "Nächste {n} Kapitel",
+  "First chapter": "Erstes Kapitel",
+  "First {n} chapters": "Erste {n} Kapitel",
   "All unread": "Alle ungelesenen",
   "All chapters": "Alle Kapitel",
   "Choose chapters": "Kapitel auswählen",
