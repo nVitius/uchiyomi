@@ -5,6 +5,9 @@ import { deviceId } from './device';
 export const supportsBackgroundDownloads = () => typeof window !== 'undefined' &&
   (window as Window & { __UCHIYOMI_BACKGROUND_DOWNLOADS__?: boolean }).__UCHIYOMI_BACKGROUND_DOWNLOADS__ === true;
 
+export const supportsBatchTransferStatus = () => typeof window !== 'undefined' &&
+  (window as Window & { __UCHIYOMI_BATCH_TRANSFER_STATUS__?: boolean }).__UCHIYOMI_BATCH_TRANSFER_STATUS__ === true;
+
 export type TransferStatus = { state: 'queued' | 'transferring' | 'ready' | 'failed'; received: number; total: number | null };
 
 // WebKit can lose a loopback connection during suspension, including halfway through
@@ -15,7 +18,7 @@ export class InvalidChapterBundle extends Error {}
 async function deviceIO<T>(operation: Promise<T>): Promise<T> {
   try { return await operation; }
   catch (error) {
-    if (error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError'))
+    if (error instanceof TypeError || error instanceof SyntaxError || (error instanceof DOMException && error.name === 'AbortError'))
       throw new DeviceDownloaderUnavailable('Lost connection to the on-device downloader', { cause: error });
     throw error;
   }
@@ -37,6 +40,32 @@ export async function inspectTransfer(owner: string, id: string): Promise<Transf
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Cannot read the background transfer');
   return deviceIO(response.json());
+}
+
+// Capture only this pass's handles. Older wrappers still inspect one transfer at a time.
+const statusBatchSize = 128;
+export async function transferStatusReader(owner: string, handles: string[]) {
+  if (!supportsBatchTransferStatus()) return (id: string) => inspectTransfer(owner, id);
+  const snapshot = new Map<string, TransferStatus | null>();
+  for (let i = 0; i < handles.length; i += statusBatchSize) {
+    const group = handles.slice(i, i + statusBatchSize);
+    const response = await localTransfer(owner, 'status', '', { method: 'POST', body: JSON.stringify({ handles: group }) });
+    if (!response.ok) throw new DeviceDownloaderUnavailable('Cannot read the background transfers');
+    const statuses = await response.json().catch(error => {
+      throw new DeviceDownloaderUnavailable('Incomplete background transfer status', { cause: error });
+    });
+    // A missing result is explicit. Never treat a truncated snapshot as permission to resubmit.
+    if (!Array.isArray(statuses) || statuses.length !== group.length || !statuses.every(s => s === null || (
+      ['queued', 'transferring', 'ready', 'failed'].includes(s.state) && Number.isSafeInteger(s.received) && s.received >= 0 &&
+      (s.total === null || (Number.isSafeInteger(s.total) && s.total >= 0))
+    ))) throw new DeviceDownloaderUnavailable('Invalid background transfer status');
+    group.forEach((id, index) => snapshot.set(id, statuses[index]));
+  }
+  return async (id: string) => {
+    const value = snapshot.get(id);
+    if (value === undefined) throw new DeviceDownloaderUnavailable('Missing background transfer status');
+    return value;
+  };
 }
 
 export async function submitTransfer(owner: string, bookId: string, id: string, signal?: AbortSignal) {

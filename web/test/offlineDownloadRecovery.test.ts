@@ -3,7 +3,7 @@ import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDB } from 'idb';
 import { setCurrentUser } from '../lib/api';
-import { clearOfflineAttempt, downloadChapter, flushOfflineDownloadReports, getOfflineChapter, getPageBlob,
+import { clearOfflineAttempt, deleteDownload, downloadChapter, flushOfflineDownloadReports, getOfflineChapter, getPageBlob,
   isDownloaded, noteOfflineProgress, type StagedChapter } from '../lib/downloads';
 
 const owner = 'reader-a';
@@ -30,18 +30,94 @@ test('restarting or dismissing an attempt clears every orphaned page for that at
     const neighbors = [owner + ':' + book + ':pending:stable-handle-other:2',
       'reader-b:' + book + ':pending:' + attempt + ':20', owner + ':other:pending:' + attempt + ':1'];
     for (const key of [prefix + '1', prefix + '99', ...neighbors]) await db.put('pages', new Blob(['old']), key);
-    await downloadChapter(book, undefined, owner, source(book, 'fresh'), attempt);
-    assert.deepEqual((await db.getAllKeys('pages')).sort(), [...neighbors, owner + ':' + book + ':1'].sort());
+    const saved = await downloadChapter(book, undefined, owner, source(book, 'fresh'), attempt);
+    const live = saved.key + ':copy:' + saved.pageSet + ':1';
+    assert.deepEqual((await db.getAllKeys('pages')).sort(), [...neighbors, live].sort());
     assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'fresh');
     await db.put('pages', new Blob(['interrupted again']), prefix + '99');
+    await db.put('pages', new Blob(['aborted']), saved.key + ':copy:' + attempt + ':abandoned:1');
     setCurrentUser('reader-b');
     await assert.rejects(() => clearOfflineAttempt(book, owner, attempt));
     assert.ok(await db.get('pages', prefix + '99'));
     setCurrentUser(owner);
     await clearOfflineAttempt(book, owner, attempt);
     await clearOfflineAttempt(book, owner, attempt);
-    assert.deepEqual((await db.getAllKeys('pages')).sort(), [...neighbors, owner + ':' + book + ':1'].sort());
+    assert.deepEqual((await db.getAllKeys('pages')).sort(), [...neighbors, live].sort());
+    assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'fresh');
   } finally { db.close(); }
+});
+
+test('a replacement writes each Blob once and keeps the previous copy readable until publication', async t => {
+  const book = 'single-write', attempt = 'same-handle';
+  const first = await downloadChapter(book, undefined, owner, source(book, 'first'), attempt);
+  const db = await openDB('yomi-offline');
+  t.after(() => db.close());
+  const keys = async () => (await db.getAllKeys('pages')).filter(key => String(key).startsWith(first.key + ':'));
+  const old = await keys();
+  const put = IDBObjectStore.prototype.put;
+  const writes: IDBValidKey[] = [];
+  t.mock.method(IDBObjectStore.prototype, 'put', function(this: IDBObjectStore, ...args: Parameters<typeof put>) {
+    if (this.name === 'pages') writes.push(args[1]!);
+    return put.apply(this, args);
+  });
+  const replacement = source(book, 'second');
+  const read = replacement.readPage;
+  replacement.readPage = async () => {
+    assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'first');
+    await noteOfflineProgress(book, 1, true, owner);
+    return read();
+  };
+  const saved = await downloadChapter(book, undefined, owner, replacement, attempt);
+  assert.equal(writes.length, 1);
+  assert.notDeepEqual(writes, old);
+  assert.deepEqual(await keys(), writes);
+  assert.equal(saved.lastCompleted, true);
+  await clearOfflineAttempt(book, owner, attempt);
+  assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'second');
+  await deleteDownload(book, owner);
+  assert.deepEqual(await keys(), []);
+});
+
+test('cleanup during a retry cannot publish a partially removed copy', async () => {
+  const book = 'interrupted', attempt = 'same-handle';
+  const saved = await downloadChapter(book, undefined, owner, source(book, 'original'), attempt);
+  const retry = source(book);
+  retry.manifest.pageCount = 2;
+  retry.manifest.pages.push({ ...retry.manifest.pages[0], number: 2 });
+  let read = 0;
+  retry.readPage = async () => {
+    if (++read === 2) await clearOfflineAttempt(book, owner, attempt);
+    return new Blob(['replacement']);
+  };
+  await assert.rejects(downloadChapter(book, undefined, owner, retry, attempt), /staged page missing/);
+  assert.deepEqual(await getOfflineChapter(book, owner), saved);
+  assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'original');
+  assert.equal(await getPageBlob(book, 2, owner), undefined);
+});
+
+test('legacy page keys survive a failed replacement and are retired with a successful one', async t => {
+  const book = 'legacy-copy', key = owner + ':' + book;
+  await isDownloaded(book, owner);
+  const db = await openDB('yomi-offline');
+  t.after(() => db.close());
+  const legacy = { ...source(book).manifest, userId: owner, key, savedAt: 1, lastPage: 1 };
+  await db.put('chapters', legacy);
+  await db.put('pages', new Blob(['original']), key + ':1');
+  assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'original');
+  const put = IDBObjectStore.prototype.put;
+  const fail = t.mock.method(IDBObjectStore.prototype, 'put', function(this: IDBObjectStore, ...args: Parameters<typeof put>) {
+    if (this.name === 'chapters') throw new DOMException('quota', 'QuotaExceededError');
+    return put.apply(this, args);
+  });
+  await assert.rejects(downloadChapter(book, undefined, owner, source(book)), /quota/);
+  fail.mock.restore();
+  assert.deepEqual(await getOfflineChapter(book, owner), legacy);
+  assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'original');
+  await downloadChapter(book, undefined, owner, source(book, 'new'));
+  assert.equal(await db.get('pages', key + ':1'), undefined);
+  assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'new');
+  await deleteDownload(book, owner);
+  assert.equal((await db.getAllKeys('pages')).some(k => String(k).startsWith(key + ':')), false);
 });
 
 test('native imports return before their completion POST; overlapping replay preserves new reading progress', { timeout: 5000 }, async t => {

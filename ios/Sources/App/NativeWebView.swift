@@ -34,6 +34,7 @@ enum NativeWebView {
             let transfers = """
                 if (location.origin === '\(profile.localOrigin.absoluteString)') {
                   Object.defineProperty(window, '__UCHIYOMI_BACKGROUND_DOWNLOADS__', {value: true});
+                  Object.defineProperty(window, '__UCHIYOMI_BATCH_TRANSFER_STATUS__', {value: true});
                 }
                 """
             configuration.userContentController.addUserScript(WKUserScript(source: transfers, injectionTime: .atDocumentStart, forMainFrameOnly: true))

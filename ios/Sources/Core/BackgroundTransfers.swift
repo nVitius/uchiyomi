@@ -129,6 +129,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     private struct Enqueue: Decodable { let ownerId: String; let bookId: String; let grant: String }
+    private struct StatusRequest: Decodable { let handles: [UUID] }
     private func identifier(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (33...126).contains($0) }
     }
@@ -147,6 +148,21 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         guard !removed.contains(profile.id), request.target.hasPrefix(Self.route),
               let owner = request.headers["x-uchiyomi-owner"], identifier(owner) else {
             finish(.message(403, "transfer_access_denied")); return
+        }
+        if request.target == Self.route + "status" {
+            guard request.method == "POST" else { finish(.message(405, "method_not_allowed")); return }
+            guard request.bodyFile == nil, request.body.count <= 16_384,
+                  let body = try? JSONDecoder().decode(StatusRequest.self, from: request.body),
+                  body.handles.count <= 128 else {
+                finish(.message(400, "invalid_handles")); return
+            }
+            let jobs = try body.handles.map { id -> Job? in
+                guard let job = try store.read(profile.id, id), job.origin == profile.origin,
+                      job.ownerId == owner else { return nil }
+                return job
+            }
+            try status(jobs, batch: true, finish: finish)
+            return
         }
         let target = request.target.dropFirst(Self.route.count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         guard let raw = target.first, let id = UUID(uuidString: String(raw)) else { finish(.message(404, "unknown_transfer")); return }
@@ -175,7 +191,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             }
             if let job {
                 guard job.bookId == body.bookId else { finish(.message(409, "transfer_conflict")); return }
-                try status(job, finish: finish); return
+                try status([job], batch: false, finish: finish); return
             }
             let new = Job(profile: profile.id, id: id, attempt: UUID(), origin: profile.origin, ownerId: owner, bookId: body.bookId)
             // Persist first: a process death in the gap is a recoverable failed job, never an unowned download.
@@ -189,42 +205,61 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             finish(try Progress(state: .queued, received: 0, total: nil).response())
         case "GET":
             guard let job else { finish(.message(404, "unknown_transfer")); return }
-            try status(job, finish: finish)
+            try status([job], batch: false, finish: finish)
         case "DELETE":
             if let job {
                 try grants.remove(job)
                 try store.remove(job)
                 activity?.remove(job)
-                session.getAllTasks { tasks in tasks.filter { $0.taskDescription == job.taskKey }.forEach { $0.cancel() } }
+                if job.active {
+                    session.getAllTasks { tasks in tasks.filter { $0.taskDescription == job.taskKey }.forEach { $0.cancel() } }
+                }
             }
             finish(HTTPResponse(status: 204))
         default: finish(.message(405, "method_not_allowed"))
         }
     }
 
-    private func status(_ job: Job, finish: @escaping (HTTPResponse) -> Void) throws {
-        guard job.active else {
-            try grants.remove(job)
-            finish(try Progress(state: job.state, received: job.bytes, total: job.state == .ready ? job.bytes : nil).response()); return
+    private func status(_ jobs: [Job?], batch: Bool, finish: @escaping (HTTPResponse) -> Void) throws {
+        guard jobs.contains(where: { $0?.active == true }) else {
+            finish(try statusResponse(jobs, batch: batch, tasks: nil)); return
         }
         session.getAllTasks { tasks in
             self.queue.async {
-                do {
-                    // A delete, completion or a replacement may have run while the daemon was queried.
-                    guard let current = try self.store.job(forTask: job.taskKey) else { finish(.message(404, "unknown_transfer")); return }
-                    if !current.active { try self.status(current, finish: finish); return }
-                    guard let task = tasks.first(where: { $0.taskDescription == job.taskKey }) else {
-                        // iOS cancels background tasks when the user explicitly force-quits. Keep the
-                        // failed job visible until the owner clears it and requests a fresh grant.
-                        try self.status(self.recover(current), finish: finish); return
-                    }
-                    self.reportProgress(of: task)
-                    let n = task.countOfBytesExpectedToReceive
-                    finish(try Progress(state: task.state == .suspended ? .queued : .transferring,
-                                        received: max(0, task.countOfBytesReceived), total: n > 0 ? n : nil).response())
-                } catch { finish(.message(503, "transfer_storage_unavailable")) }
+                do { finish(try self.statusResponse(jobs, batch: batch, tasks: tasks)) }
+                catch { finish(.message(503, "transfer_storage_unavailable")) }
             }
         }
+    }
+
+    // Resolve all requested handles against one daemon snapshot. Recheck every attempt after
+    // that asynchronous lookup, including terminal jobs that may already have been released.
+    func statusResponse(_ jobs: [Job?], batch: Bool, tasks: [URLSessionTask]?) throws -> HTTPResponse {
+        var byKey: [String: URLSessionTask] = [:]
+        for task in tasks ?? [] {
+            if let key = task.taskDescription { byKey[key] = task }
+        }
+        let results = try jobs.map { original -> Progress? in
+            guard let original else { return nil }
+            var job = original
+            if tasks != nil {
+                guard let current = try store.job(forTask: original.taskKey) else { return nil }
+                job = current
+            }
+            if job.active, let task = byKey[job.taskKey] {
+                reportProgress(of: task)
+                let n = task.countOfBytesExpectedToReceive
+                return Progress(state: task.state == .suspended ? .queued : .transferring,
+                                received: max(0, task.countOfBytesReceived), total: n > 0 ? n : nil)
+            }
+            // A force-quit can leave a file or an interrupted job without a URLSession task.
+            if job.active { job = try recover(job) }
+            else { try grants.remove(job) }
+            return Progress(state: job.state, received: job.bytes, total: job.state == .ready ? job.bytes : nil)
+        }
+        if batch { return try Progress.batchResponse(results) }
+        guard let result = results.first ?? nil else { return .message(404, "unknown_transfer") }
+        return try result.response()
     }
 
     func removeProfile(_ id: UUID) async throws {

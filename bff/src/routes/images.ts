@@ -14,7 +14,8 @@ import { learnDirectionWith, directionFromAniListMatch } from '../lib/readingDir
 import { learnTypeFromAniListWith } from '../lib/seriesType';
 import { automaticAniListAllowed, withAniListMutation } from '../lib/anilistPolicy';
 import { linkSeriesWith } from '../lib/trackers';
-import { LIBRARY_ROOT, cbzPageAt } from '../lib/library';
+import { LIBRARY_ROOT, cbzPageAt, openChapterPages } from '../lib/library';
+import type { BundlePage } from '../lib/offlineTransfer';
 import { cfSession, withSolverDeadline } from '../lib/sources/flaresolverr';
 import { solverMayVisit } from '../lib/sources/imageHosts';
 import { getSource, isSwAdapterId } from '../lib/sources';
@@ -849,23 +850,31 @@ export const serveLibBookThumb = async (req: FastifyRequest, reply: FastifyReply
     return { buffer, contentType: 'image/webp' };
   });
 };
-async function versionedPage(abs: string, pageNo: number, fileVersion: string) {
-  const page = await pageOrGone(abs, pageNo - 1);
+async function versionedPage(abs: string, pageNo: number, fileVersion: string, source?: ReturnType<typeof openChapterPages>) {
+  const page = source ? await source.read(pageNo - 1) : await pageOrGone(abs, pageNo - 1);
   if (await pageFileVersion(abs) !== fileVersion)
     throw Object.assign(new Error('The chapter changed while reading this page. Restart its download.'), { statusCode: 409 });
   return page;
 }
 
-/** The original reader page in a download-manifest (no preview width or translation). */
-export async function offlinePageBytes(ctx: ViewCtx, id: string, pageNo: number, requestedVersion?: string): Promise<Buffer> {
-  if (!id.startsWith('b_')) return (await fetchUpstreamWithType(komga.bookPagePath(id, pageNo))).buffer;
-  const abs = await bookFileAbs(id, ctx);
-  if (!abs) throw new Error('chapter unavailable');
-  const current = pageFileVersionOf(await stat(abs));
-  if (requestedVersion !== undefined && requestedVersion !== current) throw new Error('page_version_changed');
-  const page = await versionedPage(abs, pageNo, current);
-  if (!page) throw new Error('page unavailable');
-  return page.bytes;
+/** One reader per transfer. Recheck visibility and version before using an open archive for each page. */
+export function offlinePageReader(ctx: ViewCtx, id: string) {
+  let book: { abs: string; version: string; source: ReturnType<typeof openChapterPages> } | undefined;
+  return {
+    async read({ number, contentVersion }: BundlePage): Promise<Buffer> {
+      if (!id.startsWith('b_')) return (await fetchUpstreamWithType(komga.bookPagePath(id, number))).buffer;
+      const abs = await bookFileAbs(id, ctx);
+      if (!abs) throw new Error('chapter unavailable');
+      const version = pageFileVersionOf(await stat(abs));
+      if ((contentVersion !== undefined && contentVersion !== version) ||
+          (book && (book.abs !== abs || book.version !== version))) throw new Error('page_version_changed');
+      book ??= { abs, version, source: openChapterPages(abs) };
+      const page = await versionedPage(abs, number, version, book.source);
+      if (!page) throw new Error('page unavailable');
+      return page.bytes;
+    },
+    async close() { await book?.source.close(); },
+  };
 }
 
 /**

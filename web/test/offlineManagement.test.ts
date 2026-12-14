@@ -3,7 +3,7 @@ import { openDB } from 'idb';
 import test, { beforeEach, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setCurrentUser } from '../lib/api';
-import { listDownloads, removeSavedCopies, type OfflineChapter } from '../lib/downloads';
+import { listDownloads, listDownloadsWithSizes, removeSavedCopies, type OfflineChapter } from '../lib/downloads';
 import { savedSeries, removalPolicy, setRemovalPolicy, removeFinishedWhenSynced } from '../lib/offlineManagement';
 
 const owner = 'reader';
@@ -105,6 +105,23 @@ test('bulk removal only touches the confirmed copies and preserves the progress 
     window.removeEventListener('uchiyomi-offline-chapters-changed', listener);
     db.close();
   }
+});
+
+test('size repair and bulk deletion follow the committed page set even on a same-millisecond replacement', async t => {
+  const deleted = server(t);
+  const db = await openDB('yomi-offline');
+  t.after(() => db.close());
+  const saved = copy('replacement', { pageSet: 'handle:fresh', totalBytes: 0, sizeMeasured: undefined });
+  await db.put('chapters', saved);
+  await db.put('pages', new Blob(['saved']), saved.key + ':copy:handle:fresh:1');
+  const pending = saved.key + ':copy:handle:pending:1';
+  await db.put('pages', new Blob(['unfinished']), pending);
+  const [measured] = await listDownloadsWithSizes(owner);
+  assert.equal(measured.totalBytes, 5);
+  assert.equal(await removeSavedCopies(owner, [{ ...saved, pageSet: 'handle:old' }]), 0);
+  assert.equal(await removeSavedCopies(owner, [measured]), 1);
+  assert.deepEqual(deleted, ['/api/downloads/replacement']);
+  assert.deepEqual(await db.getAllKeys('pages'), [pending]);
 });
 
 test('retention is off by default and isolated by account, and malformed settings never enable it', () => {

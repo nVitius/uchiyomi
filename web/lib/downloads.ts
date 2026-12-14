@@ -28,6 +28,8 @@ export interface OfflineChapter {
   cover?: Blob;
   /** `${userId}:${bookId}` — the primary key, and the whole point of v2. */
   key: string;
+  /** Pages are immutable once written. Older copies use unversioned user:book:number keys. */
+  pageSet?: string;
   /** Who downloaded it. Indexed, so listing is a lookup rather than a filter over everyone's records. */
   userId: string;
   bookId: string;
@@ -75,7 +77,8 @@ export interface OfflineChapter {
 const actorOf = (expected?:string|null) => expected===undefined?getCurrentUser():expected;
 const sameActor = (actor:string|null):actor is string => !!actor && getCurrentUser()===actor;
 const chapterKey = (bookId:string,actor:string) => `${actor}:${bookId}`;
-const pageKey = (bookId:string,n:number,actor:string) => `${actor}:${bookId}:${n}`;
+const pagePrefix = (chapter: Pick<OfflineChapter, 'key' | 'pageSet'>) =>
+  chapter.pageSet ? chapter.key + ':copy:' + chapter.pageSet + ':' : chapter.key + ':';
 const changedAccount = () => new ApiError(409,JSON.stringify({error:'account_changed'}));
 function assertActor(actor:string|null):asserts actor is string {if(!sameActor(actor))throw changedAccount();}
 export const offlineAccountChanged = (error:unknown) => error instanceof ApiError && error.status===409 && /"error"\s*:\s*"account_changed"/.test(error.body);
@@ -258,7 +261,7 @@ async function measureSavedChapter(owner: string, bookId: string, signal?: Abort
       for (const page of chapter.pages) {
         assertActor(owner);
         signal?.throwIfAborted();
-        const blob: Blob | undefined = await pages.get(pageKey(bookId, page.number, owner));
+        const blob: Blob | undefined = await pages.get(pagePrefix(chapter) + page.number);
         totalBytes += blob?.size ?? 0;
       }
       assertActor(owner);
@@ -312,7 +315,7 @@ export async function rememberOfflineCover(chapter: OfflineChapter, signal: Abor
       !/^image\/(?:jpeg|webp|png|avif)$/i.test(cover.type)) return;
   let saved: Blob | undefined;
   await updateChapter(userId, bookId, current => {
-    if (signal.aborted || current.savedAt !== savedAt || current.seriesId !== seriesId) return;
+    if (signal.aborted || current.savedAt !== savedAt || current.pageSet !== chapter.pageSet || current.seriesId !== seriesId) return;
     saved = current.cover ?? cover;
     return current.cover ? undefined : { ...current, cover };
   });
@@ -394,7 +397,12 @@ export async function getPageBlob(bookId: string, n: number,expectedOwnerId?:str
   const actor=actorOf(expectedOwnerId);if(!sameActor(actor))return;
   try {
     const d = await db();
-    const result=await d.get('pages',pageKey(bookId,n,actor));return sameActor(actor)?result:undefined;
+    // Read both keys from one snapshot so a concurrent replacement cannot retire this page mid-read.
+    const tx = d.transaction(['chapters', 'pages']);
+    const chapter: OfflineChapter | undefined = await tx.objectStore('chapters').get(chapterKey(bookId, actor));
+    if (!chapter || !sameActor(actor)) return;
+    const result = await tx.objectStore('pages').get(pagePrefix(chapter) + n);
+    return sameActor(actor) ? result : undefined;
   } catch { return undefined; }
 }
 
@@ -406,18 +414,45 @@ export interface StagedChapter {
 }
 const activeDownloads = new Map<string, { pending: Promise<OfflineChapter>; listeners: Set<PageProgress>; attemptId?: string }>();
 
-function stagedPrefix(book: string, owner: string, attempt: string) {
-  return `${owner}:${book}:pending:${attempt}:`;
-}
-function stagedRange(prefix: string) {
-  // All staged page keys end in a decimal page number. Neighboring chapters and attempts remain outside the range.
+function pageRange(prefix: string) {
   return IDBKeyRange.bound(prefix + '0', prefix + '9\uffff');
 }
+
+function storedPageKeys(chapter: OfflineChapter) {
+  const prefix = pagePrefix(chapter);
+  // Legacy keys had no unique copy prefix. A range could also match another book with a longer ID.
+  return chapter.pageSet ? [pageRange(prefix)] : chapter.pages.map(p => prefix + p.number);
+}
+
+// The queue reuses its handle after a crash. It may have stopped either side of the publish
+// transaction, so cleanup must preserve the copy the chapter currently points to.
 export async function clearOfflineAttempt(bookId: string, owner: string, attemptId: string): Promise<void> {
   assertActor(owner);
   const d = await db();
   assertActor(owner);
-  await d.delete('pages', stagedRange(stagedPrefix(bookId, owner, attemptId)));
+  const key = chapterKey(bookId, owner);
+  const root = key + ':copy:' + attemptId + ':';
+  const tx = d.transaction(['chapters', 'pages'], 'readwrite');
+  try {
+    const current: OfflineChapter | undefined = await tx.objectStore('chapters').get(key);
+    assertActor(owner);
+    const live = current && pagePrefix(current);
+    const pages = tx.objectStore('pages');
+    if (live?.startsWith(root)) {
+      await pages.delete(IDBKeyRange.bound(root, live));
+      await pages.delete(IDBKeyRange.bound(live + '\uffff', root + '\uffff'));
+    } else {
+      await pages.delete(IDBKeyRange.bound(root, root + '\uffff'));
+    }
+    // Unfinished imports from before page sets were introduced.
+    await pages.delete(pageRange(key + ':pending:' + attemptId + ':'));
+    assertActor(owner);
+    await tx.done;
+  } catch (error) {
+    try { tx.abort(); } catch { /* already finished */ }
+    await tx.done.catch(() => {});
+    throw error;
+  }
 }
 
 const reporting = new Map<string, Promise<void>>();
@@ -481,9 +516,13 @@ export async function downloadChapter(
 async function saveChapter(bookId: string, actor: string, onProgress: PageProgress, source?: StagedChapter, attemptId?: string, signal?: AbortSignal): Promise<OfflineChapter> {
   const d = await db();
   assertActor(actor);
-  const prefix = stagedPrefix(bookId, actor, attemptId ?? crypto.randomUUID());
-  const range = stagedRange(prefix);
-  if (attemptId) { await d.delete('pages', range); assertActor(actor); }
+  const attempt = attemptId ?? 'direct';
+  await clearOfflineAttempt(bookId, actor, attempt);
+  assertActor(actor);
+  const key = chapterKey(bookId, actor);
+  const pageSet = attempt + ':' + crypto.randomUUID();
+  const prefix = pagePrefix({ key, pageSet });
+  const range = pageRange(prefix);
   const manifest = source?.manifest ?? await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`, { expectedOwnerId: actor, signal });
   assertActor(actor);
   const report = (status: 'downloading' | 'complete', bytes: number) => api('/api/downloads', {
@@ -495,7 +534,6 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
   assertActor(actor);
   let done = 0;
   let received = 0;
-  const staged = (number: number) => prefix + number;
   // If the account changes, cleanup may still discard the partial bytes this exact attempt wrote for its owner.
   const cleanup = () => d.delete('pages', range).catch(() => {});
   try {
@@ -508,7 +546,7 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
       }, signal);
       signal?.throwIfAborted();
       assertActor(actor);
-      await d.put('pages', blob, staged(p.number));
+      await d.put('pages', blob, prefix + p.number);
       done++;
       assertActor(actor);
       received += blob.size;
@@ -526,7 +564,7 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
   }
 
   const meta: OfflineChapter = {
-    key: chapterKey(bookId,actor),
+    key, pageSet,
     userId: actor,
     bookId,
     seriesId: manifest.seriesId,
@@ -547,23 +585,19 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
     // v0.89.0 (#262): the account's own merges and splits (`mark`) ride along for the same reason.
     pages: manifest.pages.map((p) => ({ number: p.number, width: p.width, height: p.height, junk: p.junk, missing: p.missing, removed: p.removed, restorable: p.restorable, contentVersion: p.contentVersion, join: p.join, mark: p.mark })),
   };
-  // Publish the complete set atomically. A failed retry or an owner switch cannot destroy an existing
-  // completed copy, and no incomplete blob is ever associated with the next account's metadata.
-  try{
+  // Re-keying a Blob and deleting its original in one transaction can leave WebKit unable to
+  // display it until relaunch. Publish only the pointer, atomically retiring the previous copy.
+  try {
     assertActor(actor);
-    const tx=d.transaction(['pages','chapters'],'readwrite');
-    try{
-      for(const p of manifest.pages){
-        const blob=await tx.objectStore('pages').get(staged(p.number));assertActor(actor);
-        if(!blob)throw new Error('offline staged page missing');
-        await tx.objectStore('pages').put(blob,pageKey(bookId,p.number,actor));
-        await tx.objectStore('pages').delete(staged(p.number));
-      }
-      // Check the previous copy inside the publish transaction. It may have been read while the
-      // transfer was in flight. Downloading a chapter must never count as reading it again.
+    const tx = d.transaction(['pages', 'chapters'], 'readwrite');
+    try {
+      const pages = tx.objectStore('pages');
+      if (await pages.count(range) !== manifest.pages.length) throw new Error('offline staged page missing');
       const chapters = tx.objectStore('chapters');
       const current: OfflineChapter | undefined = await chapters.get(meta.key);
       assertActor(actor);
+      if (current) for (const id of storedPageKeys(current)) await pages.delete(id);
+      // Reading may have continued while the replacement was downloading.
       const progress = manifest.readProgress;
       const at = Date.parse(progress?.lastModified ?? '');
       if (progress && Number.isFinite(at) && at > (current?.lastPageAt ?? -Infinity)) {
@@ -575,11 +609,17 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
         meta.lastPageAt = current.lastPageAt;
         meta.lastCompleted = current.lastCompleted;
       }
+      signal?.throwIfAborted();
       await chapters.put(meta);
       assertActor(actor);
+      signal?.throwIfAborted();
       await tx.done;
-    }catch(error){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw error;}
-  }catch(error){await cleanup();throw error;}
+    } catch (error) {
+      try { tx.abort(); } catch { /* already finished */ }
+      await tx.done.catch(() => {});
+      throw error;
+    }
+  } catch (error) { await cleanup(); throw error; }
   invalidateDownloadedSeries();
   assertActor(actor);
   // A staged file must be readable even if the device returned in Airplane Mode.
@@ -624,7 +664,7 @@ async function removeCopy(bookId: string, actor: string, snapshot?: OfflineChapt
   try {
     const meta = await tx.objectStore('chapters').get(chapterKey(bookId, actor)) as OfflineChapter | undefined;
     assertActor(actor);
-    if (!meta || (snapshot && (snapshot.userId !== actor || meta.savedAt !== snapshot.savedAt))) return false;
+    if (!meta || (snapshot && (snapshot.userId !== actor || meta.savedAt !== snapshot.savedAt || meta.pageSet !== snapshot.pageSet))) return false;
     if (automatic) {
       if (!meta.lastCompleted || meta.lastPageAt !== snapshot?.lastPageAt || meta.pendingDownloadReport) return false;
       const pending = await tx.objectStore('outbox').getAll();
@@ -632,8 +672,8 @@ async function removeCopy(bookId: string, actor: string, snapshot?: OfflineChapt
     }
     assertActor(actor);
     automatic?.throwIfAborted();
-    for (const page of meta.pages) {
-      await tx.objectStore('pages').delete(pageKey(bookId, page.number, actor));
+    for (const id of storedPageKeys(meta)) {
+      await tx.objectStore('pages').delete(id);
       assertActor(actor);
       automatic?.throwIfAborted();
     }

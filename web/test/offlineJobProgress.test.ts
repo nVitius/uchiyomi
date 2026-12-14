@@ -34,6 +34,13 @@ test('queued chapters show batch progress before the first byte or speed measure
   assert.deepEqual(stats, { Downloaded: '0 B', 'Download speed': 'Not available' });
 });
 
+test('background status requires a confirmed handoff of every remaining chapter', () => {
+  assert.match(render({ submitted: 2 }).html, /role="status">Queuing downloads… 2\/4</);
+  assert.match(render({ state: 'transferring', submitted: 2 }).html, /role="status">Downloading now</);
+  assert.match(render({ state: 'transferring', submitted: 2, saved: 2 }).html, /role="status">Downloading in the background</);
+  assert.match(render({ state: 'saving' }).html, /role="status">Downloading now</);
+});
+
 test('batch bytes and speed stay separate when the total size is unknown or becomes known', () => {
   const active = { state: 'transferring', saved: 1, received: 2 * 1024 * 1024, bytesPerSecond: 128 * 1024 } as const;
   const unknown = render(active);
@@ -49,7 +56,7 @@ test('batch bytes and speed stay separate when the total size is unknown or beco
 });
 
 test('page counts apply only to the current chapter and do not replace the batch counters', () => {
-  for (const [state, label] of [['saving', 'Downloading now'], ['preparing', 'Saving…']] as const) {
+  for (const [state, label] of [['saving', 'Downloading now'], ['preparing', 'Preparing for offline reading…']] as const) {
     const { html, stats, bars } = render({ state, bookIds: ['only'], pagesDone: 5, pagesTotal: 12, received: 512 });
     assert.ok(html.includes(`role="status">${label}</p>`));
     assert.equal(bars.length, 2);

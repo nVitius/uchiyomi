@@ -74,7 +74,7 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Tap **Offline** on a series, choose chapters and confirm the save. Tap it again to see progress. Once the Offline page shows **Downloading now**, iOS can continue the submitted transfers when you lock the phone or switch apps. On return, Uchiyomi prepares completed chapters for the reader, even without a connection. With an older server or wrapper, keep the app open while saving.
+3. Tap **Offline** on a series, choose chapters and confirm the save. Tap it again to see progress. Keep the app open while it queues your chapters. When the Offline page shows **Downloading in the background**, iOS can continue that batch while you lock the phone or switch apps. On return, **Preparing for offline reading…** means Uchiyomi is saving transferred chapters in the reader, even without a connection. Foreground downloads show **Downloading now** and need the app to stay open.
    If a transfer stops, open **Offline** and choose **Retry remaining**. Swiping the app away can cancel outstanding iOS transfers.
 4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
 
@@ -93,6 +93,8 @@ The platform-independent `NavigationTransport` contract keeps routing and accoun
 On a full launch or server selection, the app checks the manifest. Changed assets are staged separately, hash-checked, and activated atomically only after the complete inventory is verified again. Foreground resume does not replace the interface mid-chapter. A compatible previous generation remains available if downloading fails or the new interface cannot acknowledge startup. A reachable server declaring an incompatible protocol/schema cannot be used through a saved older frontend. That refusal is stored across cache instances and app restarts, blocks manual Restore too, and clears only after a validated compatible server manifest. Normal offline fallback remains available when no incompatibility has been recorded. Offline launch revalidates the saved inventory and hashes too.
 
 ## Lock Screen download progress
+
+The reader checks up to 128 transfers per local status request on wrappers advertising `__UCHIYOMI_BATCH_TRANSFER_STATUS__`. Each request is scoped to the current server and account. Older wrappers still support individual checks. Each chapter retains its own transfer, retry handle and server grant.
 
 Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. It shows a byte total when the server supplies the lengths for all transfers. The display updates when iOS delivers progress, which may be less frequent while the phone is locked. The reader imports transferred chapters into its offline library when it runs again.
 

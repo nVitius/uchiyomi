@@ -15,15 +15,18 @@ export function offlineFailureText(error: OfflineJob['error']): string {
 }
 
 function phaseText(job: OfflineJob): string {
+  const remaining = job.bookIds.length - job.saved;
   switch (job.state) {
     case 'reconnecting': return tr('Reconnecting to the downloader on this device…');
     case 'pausing': return tr('Pausing…');
     case 'paused': return tr('Paused');
     case 'cancelling': return tr('Cancelling…');
-    case 'queued': return tr('Queued');
-    case 'preparing': return tr('Saving…');
-    case 'saving':
-    case 'transferring': return tr('Downloading now');
+    case 'queued': return job.submitted != null && job.submitted < remaining
+      ? tr('Queuing downloads… {done}/{total}', { done: job.submitted, total: remaining }) : tr('Queued');
+    case 'preparing': return tr('Preparing for offline reading…');
+    case 'saving': return tr('Downloading now');
+    case 'transferring': return remaining > 0 && job.submitted === remaining
+      ? tr('Downloading in the background') : tr('Downloading now');
     case 'failed': return offlineFailureText(job.error);
   }
 }
