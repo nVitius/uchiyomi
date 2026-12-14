@@ -14,11 +14,20 @@ const code = transformSync(read('ui.tsx'), { loader: 'tsx', format: 'cjs', jsx: 
 
 function fixture() {
   let now = 0, hook = 0;
+  let pending: { at: number; run: () => void } | undefined;
+  let cleanup: (() => void) | undefined;
+  let dependencies: unknown[] = [];
   const slots: any[] = [];
   const modules: Record<string, unknown> = {
     react: {
       useRef(initial: any) { return slots[hook++] ??= { current: initial }; },
       useCallback: (fn: unknown) => fn,
+      useEffect(effect: () => (() => void) | undefined, deps: unknown[]) {
+        if (deps.every((v, i) => v === dependencies[i]) && deps.length === dependencies.length) return;
+        cleanup?.();
+        dependencies = deps;
+        cleanup = effect();
+      },
       useState() {
         const i = hook++;
         return [slots[i], (value: unknown) => { slots[i] = value; }];
@@ -28,13 +37,22 @@ function fixture() {
     '@/lib/coverBust': { withCoverBust }, '@/lib/effects': { useReduceEffects: () => false },
   };
   const module = { exports: {} as any };
-  vm.runInNewContext(code, { module, exports: module.exports, performance: { now: () => now }, require: (name: string) => modules[name] });
-  return (time: number) => {
+  vm.runInNewContext(code, {
+    module, exports: module.exports, performance: { now: () => now }, require: (name: string) => modules[name],
+    setTimeout(run: () => void, ms: number) { return pending = { run, at: now + ms }; },
+    clearTimeout(timer: typeof pending) { if (pending === timer) pending = undefined; },
+  });
+  return (time: number, coverRefresh?: number, id = 's') => {
     now = time;
+    if (pending && pending.at <= now) {
+      const { run } = pending;
+      pending = undefined;
+      run();
+    }
     hook = 0;
-    const tree = module.exports.Img({ src: '/img/series/s/thumb?v=2', instantIfReady: true, alt: '' });
+    const tree = module.exports.Img({ src: '/img/series/' + id + '/thumb?v=2', instantIfReady: true, alt: '', coverRefresh });
     const [skeleton, image] = tree.props.children;
-    return { skeleton: !!skeleton, image: image.type === 'img' ? image.props : null };
+    return { skeleton: !!skeleton, image: image?.type === 'img' ? image.props : null };
   };
 }
 
@@ -42,7 +60,7 @@ test('Library tiles and list rows opt into instant covers without forcing lazy i
   const cards = read('cards.tsx');
   for (const component of ['SeriesTile', 'SeriesRow']) {
     const body = cards.split('export function ' + component + '(')[1].split('export function ')[0];
-    assert.match(body, /<Img src=\{img.seriesThumb\(series.id\)\} instantIfReady .*eager=\{eager\}/);
+    assert.match(body, /<Img src=\{img.seriesThumb\(series.id\)\} instantIfReady coverRefresh=\{coverRefresh\} .*eager=\{eager\}/);
   }
   const render = fixture();
   const { image } = render(0);
@@ -73,4 +91,34 @@ test('quick delivery skips the reveal while new art, slow loads and errors follo
   assert.equal(broken(0).skeleton, true);
   broken(1).image.onError();
   assert.deepEqual(broken(1), { skeleton: false, image: null });
+});
+
+test('a Library cover retries once at the same URL, then waits for a pull without disturbing loaded covers', () => {
+  const render = fixture();
+  const first = render(0, 0).image;
+  first.onError();
+  assert.deepEqual(render(1, 0), { skeleton: true, image: null });
+  assert.equal(render(100, 0).image, null);
+  const retry = render(1000, 0).image;
+  assert.equal(retry.src, first.src);
+  assert.equal(retry.loading, 'lazy');
+  retry.onError();
+  assert.deepEqual(render(1001, 0), { skeleton: false, image: null });
+  assert.equal(render(60000, 0).image, null);
+  const pulled = render(60001, 1).image;
+  assert.equal(pulled.src, first.src);
+  pulled.ref({ complete: false });
+  pulled.onLoad();
+  assert.equal(render(60002, 2).skeleton, false);
+  assert.equal(render(60002, 2).image.src, first.src);
+});
+
+test('a changed Library cover cancels a pending retry for the previous URL', () => {
+  const render = fixture();
+  render(0, 0, 'old').image.onError();
+  assert.equal(render(1, 0, 'old').image, null);
+  const next = render(100, 0, 'new').image;
+  next.ref({ complete: true, naturalWidth: 400 });
+  assert.equal(render(1000, 0, 'new').skeleton, false);
+  assert.equal(render(1000, 0, 'new').image.src, next.src);
 });

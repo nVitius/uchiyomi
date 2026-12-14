@@ -261,6 +261,7 @@ export function Img({
   fallbackSrc,
   eager = false,
   instantIfReady = false,
+  coverRefresh,
 }: {
   src: string;
   alt: string;
@@ -283,8 +284,13 @@ export function Img({
   eager?: boolean;
   /** Show a cover that was ready at mount or shortly after it without replaying the sharpen-in. */
   instantIfReady?: boolean;
+  /** Library pull count. Only failed thumbnails need another attempt on refresh. */
+  coverRefresh?: number;
 }) {
-  const [result, setResult] = useState<{ src: string; state: 'loaded' | 'instant' | 'failed' }>();
+  const [result, setResult] = useState<
+    | { src: string; state: 'loaded' | 'instant' }
+    | { src: string; state: 'waiting' | 'retry' | 'failed'; refresh: number | undefined }
+  >();
   const [fallbackFor, setFallbackFor] = useState<string>();
   const fellBack = fallbackFor === src;
   const reduced = useReduceEffects();
@@ -293,9 +299,18 @@ export function Img({
   // editor follow the art version. A store subscription in every Img of a Library grid was the price of re-drawing the
   // few cards on screen at the moment of a change.
   const shown = withCoverBust(fellBack && fallbackSrc ? fallbackSrc : src);
-  const state = result?.src === shown ? result.state : undefined;
+  const state = result?.src === shown && (!('refresh' in result) || result.refresh === coverRefresh)
+    ? result.state : undefined;
   const loaded = state === 'loaded' || state === 'instant';
   const error = state === 'failed' || !src;
+  // On a transient failure, unmount the broken image and try the same cacheable URL
+  // once after the initial burst. A new URL, a pull or leaving the grid cancels the timer.
+  useEffect(() => {
+    if (state !== 'waiting') return;
+    const timer = setTimeout(() => setResult({ src: shown, state: 'retry', refresh: coverRefresh }), 500);
+    return () => clearTimeout(timer);
+  }, [state, shown, coverRefresh]);
+
   // A cache hit can already be decoded at commit, or the native gateway can deliver it a frame or two
   // later. Only time this image node. No cache of visited URLs, extra requests or timers for lazy cards.
   const mountedAt = useRef(0);
@@ -311,7 +326,8 @@ export function Img({
   };
   const setError = () => {
     if (fallbackSrc && !fellBack && fallbackSrc !== src) { setFallbackFor(src); return; }
-    setResult({ src: shown, state: 'failed' });
+    const retry = coverRefresh != null && state !== 'retry';
+    setResult({ src: shown, state: retry ? 'waiting' : 'failed', refresh: coverRefresh });
   };
   // `relative` is only applied when the caller has not chosen a position of their own.
   //
@@ -331,7 +347,7 @@ export function Img({
             <path d="m4 16 4-4 4 4 3-3 5 5" />
           </svg>
         </div>
-      ) : (
+      ) : state === 'waiting' ? null : (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           key={shown}
