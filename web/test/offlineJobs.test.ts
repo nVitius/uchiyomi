@@ -204,6 +204,132 @@ test('a partial status reply reconnects without resubmitting previously accepted
   assert.deepEqual(requests, [...pair, ...pair, ...pair], 'interrupted lookup, fresh lookup, first poll');
 });
 
+async function acceptedBatch(count: number, error: string | null = null) {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = browser.__UCHIYOMI_BATCH_TRANSFER_STATUS__ = true;
+  await queueOfflineChapters(reader, series, 'Series', Array.from({ length: count }, (_, n) => 'accepted-' + count + '-' + n));
+  const [row] = await batches();
+  row.error = error;
+  for (const chapter of row.chapters) {
+    chapter.submitted = true;
+    chapter.received = 7;
+  }
+  const db = await openDB('uchiyomi-offline-jobs');
+  try { await db.put('jobs', row); } finally { db.close(); }
+  return row;
+}
+
+test('an accepted batch survives a long local outage and recovers an earlier device error without resubmitting', async t => {
+  const job = await acceptedBatch(1, 'device');
+  const [{ bookId, handle }] = job.chapters;
+  const file = await bundle(bookId);
+  let now = 100, reconnects = 0, available = false, failures = 0;
+  const writes: string[] = [];
+  const channel = new BroadcastChannel('uchiyomi-offline-jobs');
+  channel.onmessage = ({ data }) => { if (data.detail?.state === 'reconnecting') reconnects++; };
+  t.after(() => channel.close());
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/downloads') return Response.json({});
+    if (url.pathname.endsWith('/status')) {
+      if (!available) throw new TypeError('Load failed');
+      return Response.json([{ state: 'ready', received: file.length, total: file.length }]);
+    }
+    if (init?.method) writes.push(init.method + ' ' + url.pathname);
+    if (!available) throw new TypeError('Load failed');
+    if (url.pathname.endsWith('/data')) return new Response(Uint8Array.from(file.subarray(Number(url.searchParams.get('offset')))));
+    return new Response(null, { status: 204 });
+  });
+  await retryOfflineJob(reader, job.id);
+  const stop = startOfflineWorker(reader, result => { if (result.error) failures++; });
+  t.after(stop);
+  await t.waitFor(() => assert.ok(reconnects >= 1));
+  now += 60_000;
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(() => assert.ok(reconnects >= 2));
+  const [waiting] = await batches();
+  assert.equal(waiting.error, null);
+  assert.deepEqual(waiting.chapters, job.chapters);
+  assert.deepEqual(writes, []);
+  available = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await t.waitFor(async () => assert.equal((await batches()).length, 0), { timeout: 5000 });
+  assert.equal(await (await getPageBlob(bookId, 1, reader))?.text(), 'page');
+  assert.deepEqual(writes, ['DELETE /__uchiyomi/offline-transfer/' + handle]);
+  assert.equal(failures, 0);
+});
+
+test('an interrupted import or release reuses the staged file and commits only once', async t => {
+  const { chapters } = await acceptedBatch(2);
+  const [first, second] = chapters;
+  const file = await bundle(first.bookId);
+  let reads = 0, deletes = 0, grants = 0;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/downloads') return Response.json({});
+    if (url.pathname.endsWith('/status')) {
+      const ids: string[] = JSON.parse(String(init?.body)).handles;
+      return Response.json(ids.map(id => id === second.handle ? { state: 'transferring', received: 9, total: null }
+        : { state: 'ready', received: file.length, total: file.length }));
+    }
+    if (url.pathname.endsWith('/data')) {
+      const offset = Number(url.searchParams.get('offset'));
+      if (!offset && ++reads === 1) return new Response(null, { status: 503 });
+      return new Response(Uint8Array.from(file.subarray(offset)));
+    }
+    if (init?.method === 'DELETE') return new Response(null, { status: ++deletes === 1 ? 503 : 204 });
+    grants++;
+    throw new Error('Unexpected request');
+  });
+  const stop = startOfflineWorker(reader);
+  t.after(stop);
+  await t.waitFor(async () => assert.equal((await batches())[0].chapters[1].received, 9));
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(() => assert.equal(deletes, 1));
+  const saved = await getOfflineChapter(first.bookId, reader);
+  assert.ok(saved);
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(async () => assert.equal((await batches())[0].chapters[0].saved, true));
+  assert.deepEqual(await getOfflineChapter(first.bookId, reader), saved);
+  assert.equal(reads, 2);
+  assert.equal(deletes, 2);
+  assert.equal(grants, 0);
+});
+
+test('unreadable status records cannot block later chapters in a 32-chapter batch', async t => {
+  const { chapters } = await acceptedBatch(32);
+  const last = chapters.at(-1)!, file = await bundle(last.bookId);
+  const checked: string[] = [], writes: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/downloads') return Response.json({});
+    if (url.pathname.endsWith('/status')) return new Response(null, { status: 503 });
+    const handle = url.pathname.split('/')[3];
+    if (init?.method) {
+      writes.push(init.method + ' ' + url.pathname);
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith('/data')) return new Response(Uint8Array.from(file.subarray(Number(url.searchParams.get('offset')))));
+    checked.push(handle);
+    if (handle === chapters[0].handle || handle === chapters[1].handle) return new Response(null, { status: 503 });
+    if (handle === last.handle) return Response.json({ state: 'ready', received: file.length, total: file.length });
+    return Response.json({ state: 'transferring', received: 13, total: null });
+  });
+  const stop = startOfflineWorker(reader);
+  t.after(stop);
+  await t.waitFor(() => assert.equal(checked.length, 2));
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(async () => assert.equal((await batches())[0].chapters[17].received, 13));
+  assert.equal(checked.length, 18, 'limit individual checks per pass');
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(async () => assert.ok((await batches())[0].chapters.at(-1)?.saved), { timeout: 5000 });
+  const [row] = await batches();
+  assert.equal(row.error, null);
+  assert.deepEqual(row.chapters.slice(0, 2), chapters.slice(0, 2));
+  assert.equal(await (await getPageBlob(last.bookId, 1, reader))?.text(), 'page');
+  assert.deepEqual(writes, ['DELETE /__uchiyomi/offline-transfer/' + last.handle]);
+});
+
 test('a rotating native poll keeps bytes from all chapters, including after relaunch', async t => {
   browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
   const books = Array.from({ length: 17 }, (_, n) => 'poll-' + n);

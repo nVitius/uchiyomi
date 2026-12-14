@@ -18,7 +18,8 @@ export class InvalidChapterBundle extends Error {}
 async function deviceIO<T>(operation: Promise<T>): Promise<T> {
   try { return await operation; }
   catch (error) {
-    if (error instanceof TypeError || error instanceof SyntaxError || (error instanceof DOMException && error.name === 'AbortError'))
+    if (error instanceof TypeError || error instanceof SyntaxError ||
+      (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')))
       throw new DeviceDownloaderUnavailable('Lost connection to the on-device downloader', { cause: error });
     throw error;
   }
@@ -28,18 +29,30 @@ async function deviceIO<T>(operation: Promise<T>): Promise<T> {
 async function localTransfer(owner: string, id: string, suffix = '', init?: RequestInit) {
   if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
   const response = await deviceIO(fetch('/__uchiyomi/offline-transfer/' + encodeURIComponent(id) + suffix, {
-    ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    // A stalled loopback read must not hold the queue lock indefinitely. This
+    // deadline includes the body and never cancels the native chapter download.
+    ...init, signal: AbortSignal.timeout(10_000), credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers: { 'X-Uchiyomi-Owner': owner, ...(init?.body ? { 'Content-Type': 'application/json' } : {}) },
   }));
   if (getCurrentUser() !== owner) throw new Error('Offline download account changed');
   return response;
 }
 
+function validStatus(s: TransferStatus | null): s is TransferStatus {
+  return s != null && ['queued', 'transferring', 'ready', 'failed'].includes(s.state) &&
+    Number.isSafeInteger(s.received) && s.received >= 0 &&
+    (s.total === null || (Number.isSafeInteger(s.total) && s.total >= 0));
+}
+
 export async function inspectTransfer(owner: string, id: string): Promise<TransferStatus | null> {
   const response = await localTransfer(owner, id);
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error('Cannot read the background transfer');
-  return deviceIO(response.json());
+  if (response.status >= 500 || response.status === 408 || response.status === 429)
+    throw new DeviceDownloaderUnavailable('Cannot read the background transfer');
+  if (!response.ok) throw new Error('Background transfer request rejected');
+  const status = await deviceIO(response.json());
+  if (!validStatus(status)) throw new DeviceDownloaderUnavailable('Invalid background transfer status');
+  return status;
 }
 
 // Capture only this pass's handles. Older wrappers still inspect one transfer at a time.
@@ -55,10 +68,8 @@ export async function transferStatusReader(owner: string, handles: string[]) {
       throw new DeviceDownloaderUnavailable('Incomplete background transfer status', { cause: error });
     });
     // A missing result is explicit. Never treat a truncated snapshot as permission to resubmit.
-    if (!Array.isArray(statuses) || statuses.length !== group.length || !statuses.every(s => s === null || (
-      ['queued', 'transferring', 'ready', 'failed'].includes(s.state) && Number.isSafeInteger(s.received) && s.received >= 0 &&
-      (s.total === null || (Number.isSafeInteger(s.total) && s.total >= 0))
-    ))) throw new DeviceDownloaderUnavailable('Invalid background transfer status');
+    if (!Array.isArray(statuses) || statuses.length !== group.length || !statuses.every(s => s === null || validStatus(s)))
+      throw new DeviceDownloaderUnavailable('Invalid background transfer status');
     group.forEach((id, index) => snapshot.set(id, statuses[index]));
   }
   return async (id: string) => {
@@ -79,6 +90,7 @@ export async function submitTransfer(owner: string, bookId: string, id: string) 
 
 export async function releaseTransfer(owner: string, id: string) {
   const response = await localTransfer(owner, id, '', { method: 'DELETE' });
+  if (response.status >= 500) throw new DeviceDownloaderUnavailable('Cannot release the staged chapter');
   if (!response.ok && response.status !== 404) throw new Error('Cannot clear the background transfer');
 }
 
@@ -143,6 +155,7 @@ export async function openChapterBundle(owner: string, bookId: string, seriesId:
 export function stagedChapter(owner: string, bookId: string, seriesId: string, id: string) {
   return openChapterBundle(owner, bookId, seriesId, async offset => {
     const response = await localTransfer(owner, id, '/data?offset=' + offset);
+    if (response.status >= 500) throw new DeviceDownloaderUnavailable('Cannot reach the staged chapter');
     if (!response.ok) throw new Error('Cannot read the staged chapter');
     return deviceIO(response.arrayBuffer());
   });

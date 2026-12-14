@@ -39,6 +39,11 @@ test('background status requires a confirmed handoff of every remaining chapter'
   assert.match(render({ state: 'transferring', submitted: 2 }).html, /role="status">Downloading now</);
   assert.match(render({ state: 'transferring', submitted: 2, saved: 2 }).html, /role="status">Downloading in the background</);
   assert.match(render({ state: 'saving' }).html, /role="status">Downloading now</);
+  assert.match(render({ state: 'reconnecting', submitted: 2 }).html, /Reconnecting to the downloader/);
+  const waiting = render({ state: 'reconnecting', saved: 2, submitted: 2, received: 4096 });
+  assert.match(waiting.html, /Downloads may still be running in the background/);
+  assert.equal(waiting.stats.Downloaded, '4.0 KB');
+  assert.doesNotMatch(waiting.html, /Retry remaining|Dismiss/);
 });
 
 test('batch bytes and speed stay separate when the total size is unknown or becomes known', () => {

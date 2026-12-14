@@ -4,9 +4,15 @@ import Testing
 
 private final class FixtureGrants: OfflineTransferGrants {
     private var values: [String: String] = [:]
+    var unavailable = false
+    private(set) var deletionAttempts: [UUID: Int] = [:]
     func put(_ grant: String, for job: OfflineTransferStore.Job) throws { values[job.taskKey] = grant }
     func grant(for job: OfflineTransferStore.Job) -> String? { values[job.taskKey] }
-    func remove(_ job: OfflineTransferStore.Job) throws { values.removeValue(forKey: job.taskKey) }
+    func remove(_ job: OfflineTransferStore.Job) throws {
+        deletionAttempts[job.attempt, default: 0] += 1
+        if unavailable { throw CocoaError(.fileWriteNoPermission) }
+        values.removeValue(forKey: job.taskKey)
+    }
     func removeProfile(_ id: UUID) throws { values = values.filter { !$0.key.hasPrefix(id.uuidString + "/") } }
 }
 
@@ -110,6 +116,54 @@ struct OfflineTransferTests {
             #expect(hidden.count == items.count)
         }
         #expect(await service.respond(local(pending, method: "DELETE"), profile: profile).status == 204)
+    }
+
+    @Test func terminalStatusSurvivesKeychainFailureAndRetriesOnlyUnclearedGrants() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OfflineTransferStore(root: root), grants = FixtureGrants()
+        let service = BackgroundTransfers(root: root, configuration: .ephemeral, grants: grants)
+        let ready = job(), interrupted = job()
+        for item in [ready, interrupted] {
+            try store.save(item)
+            try grants.put("ticket", for: item)
+        }
+        let bytes = try package(), temporary = root.appendingPathComponent("temporary")
+        try bytes.write(to: temporary)
+        try store.finish(ready, response: response(ready.endpoint, count: bytes.count), temporary: temporary)
+        let request = try batch([ready.id, interrupted.id])
+        grants.unavailable = true
+        let response = await service.respond(request, profile: profile)
+        #expect(response.status == 200)
+        let entries = try #require(JSONSerialization.jsonObject(with: response.body) as? [[String: Any]])
+        #expect(entries.compactMap { $0["state"] as? String } == ["ready", "failed"])
+        #expect(await service.respond(local(ready.id, "/data?offset=0"), profile: profile).status == 200)
+        #expect(grants.grant(for: ready) == "ticket")
+        #expect(grants.grant(for: interrupted) == "ticket")
+
+        grants.unavailable = false
+        for _ in 0..<3 {
+            #expect(await service.respond(request, profile: profile).status == 200)
+        }
+        for item in [ready, interrupted] {
+            #expect(grants.grant(for: item) == nil)
+            #expect(await service.respond(local(item.id, method: "DELETE"), profile: profile).status == 204)
+            #expect(grants.deletionAttempts[item.attempt] == 2)
+        }
+    }
+
+    @Test func unreadableRecordIsNotReportedAsMissingOrReady() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OfflineTransferStore(root: root), grants = FixtureGrants()
+        let service = BackgroundTransfers(root: root, configuration: .ephemeral, grants: grants)
+        let damaged = job()
+        try store.save(damaged)
+        try grants.put("ticket", for: damaged)
+        let record = root.appendingPathComponent(profile.id.uuidString).appendingPathComponent(damaged.id.uuidString + ".json")
+        try Data("{".utf8).write(to: record)
+        let request = try batch([UUID(), damaged.id])
+        #expect(await service.respond(request, profile: profile).status == 503)
+        #expect(await service.respond(local(damaged.id), profile: profile).status == 503)
+        #expect(grants.grant(for: damaged) == "ticket")
     }
 
     @Test func batchStatusRejectsUnscopedMalformedAndOversizedRequests() async throws {

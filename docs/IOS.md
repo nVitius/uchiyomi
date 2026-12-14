@@ -96,6 +96,8 @@ On a full launch or server selection, the app checks the manifest. Changed asset
 
 The reader checks up to 128 transfers per local status request on wrappers advertising `__UCHIYOMI_BATCH_TRANSFER_STATUS__`. Each request is scoped to the current server and account. Older wrappers still support individual checks. Each chapter retains its own transfer, retry handle and server grant.
 
+Several chapters can transfer at once, so received bytes can increase before the first chapter finishes. If **Offline** shows **Checking progress**, iOS may still be transferring files. Leave the batch in place and bring the app to the foreground to import completed chapters. For a batch already accepted by iOS, the reader continues checking the same transfers and falls back to individual status checks if a batch check fails.
+
 Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. It shows a byte total when the server supplies the lengths for all transfers. The display updates when iOS delivers progress, which may be less frequent while the phone is locked. The reader imports transferred chapters into its offline library when it runs again.
 
 The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.

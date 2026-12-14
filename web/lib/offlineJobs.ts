@@ -4,7 +4,7 @@ import { ApiError, getCurrentUser } from './api';
 import { serverReachableHint } from './desktop';
 import { clearOfflineAttempt, downloadChapter, flushOfflineDownloadReports, invalidateDownloadedSeries, isDownloaded } from './downloads';
 import {
-  DeviceDownloaderUnavailable, InvalidChapterBundle, releaseTransfer, stagedChapter, submitTransfer,
+  DeviceDownloaderUnavailable, inspectTransfer, InvalidChapterBundle, releaseTransfer, stagedChapter, submitTransfer,
   supportsBackgroundDownloads, supportsBatchTransferStatus, transferStatusReader,
 } from './offlineTransfer';
 import { batchBytes, type ChapterBytes, DownloadRates } from './offlineDownloadProgress';
@@ -87,6 +87,15 @@ async function editFailed(ownerId: string, jobId: string, dismiss: boolean) {
     if (!row?.error || row.ownerId !== ownerId) return;
     requireOwner(ownerId);
     const remaining = row.chapters.filter(c => !c.saved);
+    // Readers before automatic reconnection marked an accepted batch as failed
+    // after 30 seconds. Resume observation by handle, even if the batch POST is
+    // still failing. No new ticket or deletion is needed to check these files.
+    if (!dismiss && row.error === 'device' && handedOff(row)) {
+      row.error = null;
+      await db.put('jobs', row);
+      current?.changed();
+      return;
+    }
     const inspect = await transferStatusReader(ownerId, dismiss ? [] : remaining.filter(c => c.submitted).map(c => c.handle));
     for (const chapter of remaining) {
       // Preserve healthy files and outstanding transfers on retry. Corrupt files need a new copy.
@@ -137,6 +146,11 @@ function isInterruptedImport(error: unknown) {
 }
 
 function readerIsHidden() { return document.visibilityState === 'hidden'; }
+
+function handedOff(batch: Batch) {
+  return !batch.foreground && batch.chapters.some(c => !c.saved && c.submitted && !c.problem)
+    && batch.chapters.every(c => c.saved || c.submitted || c.problem);
+}
 
 class Worker {
   readonly channel: BroadcastChannel | null;
@@ -211,7 +225,10 @@ class Worker {
       this.running = false;
       if (!this.active) return;
       if (this.again) { this.again = false; this.wake(); }
-      else if (view.some(job => !job.error)) this.timer = setTimeout(this.wake, 1500);
+      else if (view.some(job => !job.error)) {
+        const recovering = view.every(job => job.error || job.state === 'reconnecting');
+        this.timer = setTimeout(this.wake, recovering ? 5000 : 1500);
+      }
     });
   };
   private async process() {
@@ -231,7 +248,9 @@ class Worker {
             const now = performance.now();
             const since = this.reconnectSince.get(row.id) ?? now;
             this.reconnectSince.set(row.id, since);
-            if (readerIsHidden() || now - since < 30_000) {
+            // A lost status response says nothing about progress in URLSession.
+            // Only a confirmed failure should end monitoring of accepted transfers.
+            if (readerIsHidden() || handedOff(batch) || now - since < 30_000) {
               this.update(row.id, { state: 'reconnecting', pagesDone: 0, pagesTotal: 0,
                 ...batchBytes(batch.chapters), bytesPerSecond: null });
               return;
@@ -314,15 +333,30 @@ class Worker {
       }
     }
     const outstanding = batch.chapters.filter(c => !c.saved && !c.problem);
-    // Older wrappers require one request per handle. Rotate their window so chapters
-    // finishing out of order are still imported, without flooding the local gateway.
-    let checking = outstanding;
-    if (!batch.foreground && !supportsBatchTransferStatus() && outstanding.length > 16) {
-      const start = (this.pollFrom.get(batch.id) ?? 0) % outstanding.length;
-      checking = [...outstanding.slice(start), ...outstanding.slice(0, start)].slice(0, 16);
-      this.pollFrom.set(batch.id, start + checking.length);
+    // One unreadable record can take out the entire status response. Only fall
+    // back for work already handed to iOS, never to decide whether to submit it.
+    let inspect = (id: string) => inspectTransfer(owner, id);
+    let individual = !supportsBatchTransferStatus();
+    if (!batch.foreground && !individual) {
+      try { inspect = await transferStatusReader(owner, outstanding.map(c => c.handle)); }
+      catch (error) {
+        if (!(error instanceof DeviceDownloaderUnavailable) || readerIsHidden()) throw error;
+        individual = true;
+      }
     }
-    const inspect = await transferStatusReader(owner, batch.foreground ? [] : checking.map(c => c.handle));
+    // Bound individual checks on older wrappers and during recovery. Rotate
+    // the first handle too so a broken record cannot starve later chapters.
+    let checking = outstanding;
+    if (!batch.foreground && outstanding.length && (individual || this.pollFrom.has(batch.id))) {
+      const start = (this.pollFrom.get(batch.id) ?? 0) % outstanding.length;
+      checking = [...outstanding.slice(start), ...outstanding.slice(0, start)];
+      if (individual) {
+        checking = checking.slice(0, 16);
+        this.pollFrom.set(batch.id, start + checking.length);
+      } else this.pollFrom.delete(batch.id);
+    }
+    let disconnected: DeviceDownloaderUnavailable | undefined;
+    let misses = 0;
     let pending = false;
     let bytesChanged = false;
     for (const c of checking) {
@@ -342,6 +376,7 @@ class Worker {
             c.expected = expected;
             rates.observe(c.handle, status.received, performance.now());
             if (status.state !== 'ready') {
+              misses = 0;
               pending = true;
               continue;
             }
@@ -372,13 +407,18 @@ class Worker {
         c.saved = true;
         c.received ??= 0;
         await save(true);
+        misses = 0;
         bytesChanged = false;
       } catch (error) {
         rates.finish(c.handle);
         if (!this.active) return;
         if (error instanceof DeviceDownloaderUnavailable) {
-          if (bytesChanged) await save();
-          throw error;
+          disconnected = error;
+          if (readerIsHidden() || ++misses >= 2) {
+            this.pollFrom.set(batch.id, outstanding.indexOf(c) + 1);
+            break;
+          }
+          continue;
         }
         const reason = classify(error, batch.foreground);
         if (batch.foreground || reason === 'storage') throw error;
@@ -386,6 +426,10 @@ class Worker {
         await save();
         bytesChanged = false;
       }
+    }
+    if (disconnected && !pending) {
+      if (bytesChanged) await save();
+      throw disconnected;
     }
     if (pending) {
       progress('transferring');
