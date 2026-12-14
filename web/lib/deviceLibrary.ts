@@ -1,4 +1,5 @@
 import { SORT_GROUPS, type SortDir } from './librarySort';
+import type { ReadProgress } from './types';
 import type { OfflineChapter } from './downloads';
 import { offlineContinue, orderOfflineChapters } from './offlineReading';
 
@@ -54,6 +55,9 @@ export function deviceMatches(series: readonly DeviceSeries[], query: string, so
   });
 }
 
-export function deviceReaderHref(bookId: string): string {
-  return `/reader/?book=${encodeURIComponent(bookId)}&from=device`;
+export function deviceReaderHref(bookId: string, progress?: ReadProgress | null): string {
+  // The series can have a newer completion or unread mark. Pin its resolved page so a stale local page cannot win.
+  const start = progress && !progress.completed && progress.page > 0 ? progress.page : 1;
+  const page = progress === undefined ? '' : '&page=' + start;
+  return `/reader/?book=${encodeURIComponent(bookId)}&from=device` + page;
 }

@@ -34,9 +34,8 @@ import { followBulkNewest, BULK_NEWEST_POLL_MS, type BulkNewestStatus } from '@/
 import { useLayer } from '@/lib/layers';
 import { useReduceEffects } from '@/lib/effects';
 import { isDesktop } from '@/lib/desktop';
-import { DeviceFilter } from '@/components/DeviceFilter';
 import { DeviceLibrary, useDeviceView } from '@/components/DeviceLibrary';
-import { readView, type LibraryView } from '@/lib/libraryView';
+import { deviceParams, readView, type LibraryView } from '@/lib/libraryView';
 import { kickDownloads, useDownloadsRing } from '@/lib/useServerDownloads';
 import { findRefusal } from '@/lib/useFindRun';
 import { FindStartDialog } from '@/components/FindSources';
@@ -163,8 +162,8 @@ function LibraryInner() {
   // not in the Filters badge; but an empty grid under one is "nothing matches", never "your library is empty".
   const narrowed = activeCount > 0 || !!q || !!author;
 
-  const setParam = (k: string, v: string) => {
-    const next = new URLSearchParams(params.toString());
+  const setParam = (k: string, v: string, search?: string) => {
+    const next = k === 'device' ? deviceParams(params.toString(), undefined, search) : new URLSearchParams(params.toString());
     if (v) next.set(k, v); else next.delete(k);
     // A new order starts in its own natural direction: a `dir` belonged to the order it replaces.
     if (k === 'sort') next.delete('dir');
@@ -649,7 +648,7 @@ function LibraryInner() {
           selecting={selecting} onSelecting={() => { setSelecting((v) => !v); setPicked(new Set()); anchor.current = null; }}
           onSelectAll={() => setPicked(new Set(items.map((s) => s.id)))}
           onSurprise={surprise}
-          device={!isDesktop() && <DeviceFilter onToggle={() => setParam('device', '1')} />}
+          device={isDesktop() ? undefined : { onToggle: search => setParam('device', '1', search) }}
           adult={<AdultToggle alsoWhen={adultFilter} />}
           className="mt-3 lg:sticky lg:top-[var(--topbar-h)] lg:z-20 lg:mt-4 lg:border-b lg:border-ink-800/60 lg:bg-ink-950/80 lg:py-3 lg:backdrop-blur-xl"
         />

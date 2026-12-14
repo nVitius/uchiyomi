@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useContextMenu, type MenuItem } from './ContextMenu';
+import { DeviceFilter } from './DeviceFilter';
 import { Segmented } from './settings';
 import { Sheet, useWideViewport } from './ui';
 import { IcCheck, IcChevronRight, IcFilter, IcGrid, IcGridDense, IcRows, IcSearch, IcSort, IcSparkle, IcX } from './icons';
@@ -48,13 +49,15 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
   onSurprise?: () => void;
   /** The 18+ reveal, as the page renders it (a session switch, not a filter: Clear all cannot clear it). */
   adult?: ReactNode;
-  device?: ReactNode;
+  device?: { active?: boolean; offline?: boolean; onToggle: (search: string) => void };
   groups?: typeof SORT_GROUPS;
   className?: string;
 }) {
+  // The other collection remounts the toolbar. Carry over even the last keystrokes before the debounce fires.
+  const search = useRef<HTMLInputElement>(null);
   return (
     <div data-library-toolbar className={`flex flex-wrap items-center gap-2 max-[360px]:[&>.chip]:px-2 max-[360px]:[&>.chip]:text-xs ${className}`}>
-      <SearchField q={q} onSearch={onSearch} />
+      <SearchField q={q} onSearch={onSearch} inputRef={search} />
       <SortKey groups={groups} active={active} dir={dir} onSort={onSort} onDir={onDir} onSheet={onSortSheet} />
       {/* A phone's second row: the search and the order are what a thumb wants first. From lg up, one row. */}
       <span aria-hidden className="h-0 basis-full lg:hidden" />
@@ -64,7 +67,8 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
         className={`btn-key h-9 xl:hidden ${filterCount ? 'btn-key-accent' : ''}`}>
         <IcFilter aria-hidden width={15} height={15} />{tr('Filters')}{filterCount > 0 ? ` · ${filterCount}` : ''}
       </button>}
-      {device}
+      {device && <DeviceFilter active={device.active} offline={device.offline}
+        onToggle={() => device.onToggle(search.current?.value.trim() ?? q)} />}
       {adult}
       <div data-library-layout={layout} className="ms-auto">
         <LayoutPicker layout={layout} onLayout={onLayout} />
@@ -106,7 +110,7 @@ export const SEARCH_DEBOUNCE_MS = 300;
  * "Search your library": the title filter. The field keeps what is typed; the URL -- and with it the grid -- follows a
  * pause in the typing, and the field follows the URL when something else moves it (Clear all, a chip's ×, Back).
  */
-export function SearchField({ q, onSearch }: { q: string; onSearch: (q: string) => void }) {
+export function SearchField({ q, onSearch, inputRef }: { q: string; onSearch: (q: string) => void; inputRef?: React.Ref<HTMLInputElement> }) {
   const [typed, setTyped] = useState(q);
   // What this field last put in the URL, or found there.
   const sent = useRef(q);
@@ -132,7 +136,7 @@ export function SearchField({ q, onSearch }: { q: string; onSearch: (q: string) 
     <label className="relative min-w-[9.5rem] flex-1 lg:max-w-sm">
       <span className="sr-only">{tr('Search your library…')}</span>
       <IcSearch aria-hidden width={16} height={16} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-fog-500" />
-      <input value={typed} onChange={(e) => setTyped(e.target.value)} data-library-search
+      <input ref={inputRef} value={typed} onChange={(e) => setTyped(e.target.value)} data-library-search
         placeholder={tr('Search your library…')} inputMode="search" enterKeyHint="search" maxLength={200}
         autoCapitalize="none" autoCorrect="off" spellCheck={false}
         onKeyDown={(e) => {
