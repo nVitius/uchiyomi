@@ -12,8 +12,10 @@ enum DownloadLiveActivity {
         }
         guard let snapshot else { return }
         let state = DownloadActivityAttributes.ContentState(total: snapshot.total, transferred: snapshot.transferred,
-            failed: snapshot.failed, receivedBytes: snapshot.receivedBytes, expectedBytes: snapshot.expectedBytes)
-        let content = ActivityContent(state: state, staleDate: snapshot.finished ? nil : Date().addingTimeInterval(90))
+            failed: snapshot.failed, receivedBytes: snapshot.receivedBytes, expectedBytes: snapshot.expectedBytes,
+            updatedAt: snapshot.updatedAt)
+        let staleDate = (snapshot.updatedAt ?? Date()).addingTimeInterval(90)
+        let content = ActivityContent(state: state, staleDate: snapshot.finished ? nil : staleDate)
         if let activity = activities.first(where: { $0.attributes.batchID == snapshot.id.uuidString }) {
             if snapshot.finished {
                 await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(120)))
