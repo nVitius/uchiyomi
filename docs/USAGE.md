@@ -4139,9 +4139,11 @@ while the filter is on. Missing covers can use a page from a saved chapter.
 **Manage downloads** opens **Offline**, where you can sync or remove copies. **Library → Downloads**
 still shows what the server is fetching.
 
-**Opening the app without a connection** takes you to **Library → Series** with **On this device**
-enabled while your saved login is valid. The banner names the account in use. After reconnecting,
-your position syncs and the filter stays on until you turn it off.
+**Opening the app without a connection** shows Home with the saved account named in the banner.
+**Keep reading** resumes an unfinished chapter or opens the next chapter saved on this device.
+**Recently added** shows other saved series. Use **Open your downloads** to see all your copies.
+When you reconnect, the regular Home shelves return and your reading progress syncs.
+When you open Library offline, **On this device** stays on until you turn it off after reconnecting.
 
 Private responses cannot enter the browser’s implicit caches, including an older worker’s image cache during an upgrade. Explicit offline downloads remain available only to their owner.
 

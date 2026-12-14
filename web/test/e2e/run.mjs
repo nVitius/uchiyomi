@@ -608,8 +608,8 @@ try {
   //
   // Reintroduce by removing BOTH identity restores -- the module-load seed in lib/api.ts AND the
   // `setCurrentUser(saved.id)` calls in lib/auth.tsx. ⚠️ They are redundant, so either ALONE still passes
-  // here; that was measured, not assumed. With both gone this block fails on "the device Library listed
-  // no series", which is the assertion that separates "the sign-in screen is gone" from "the app
+  // here; that was measured, not assumed. With both gone this block fails on "offline Home
+  // listed no chapters", which is the assertion that separates "the sign-in screen is gone" from "the app
   // actually found your downloads".
   //
   // The other two ways to break the feature are pinned in web/test/offlineIdentity.test.ts, which is cheaper
@@ -633,6 +633,24 @@ try {
       await sleep(6000);
       const home = await page.evaluate(() => ({
         signedOut: !!document.querySelector('input[type=password]'),
+        path: location.pathname,
+        localHome: !!document.querySelector('[data-offline-home]'),
+        downloads: !!document.querySelector('[data-offline-home] a[href="/downloads/"]'),
+        readerLinks: document.querySelectorAll('[data-offline-home] a[href*="/reader"]').length,
+        pointer: !!document.querySelector('[data-server-downloads-pointer]'),
+      }));
+      if (home.pointer) bad('offline, the Offline tab points to Library -> Downloads, which needs the server');
+      await shot('26-coldboot-home');
+      if (home.signedOut) bad('a cold boot with no network showed the sign-in page');
+      else if (home.path !== '/' || !home.localHome || !home.downloads) bad(`a cold boot with no network did not render offline Home and its downloads link at ${home.path}`);
+      // The one that catches "past the login screen but the identity was never restored": the screen
+      // renders, and lists nothing, because every offline key missed.
+      else if (!home.readerLinks) bad('offline Home listed no chapters — the identity was not restored');
+      else ok(`a cold boot with no network opens offline Home (${home.readerLinks} chapter(s) listed)`);
+
+      await page.goto(BASE + '/library/?device=1', { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await page.waitForSelector('[data-device-series]');
+      const library = await page.evaluate(() => ({
         device: location.pathname === '/library/' && new URLSearchParams(location.search).get('device') === '1',
         series: document.querySelectorAll('[data-device-series]').length,
         manage: !!document.querySelector('[data-device-library] a[href="/downloads/"]'),
@@ -640,13 +658,12 @@ try {
       }));
       page.off('request', countJobs);
       jobsAsked ? bad('the offline Library asked the server what it is fetching') : ok('offline, nothing asks the server what it is fetching');
-      if (home.pointer) bad('the offline Library points to server downloads');
+      if (library.pointer) bad('the offline Library points to server downloads');
       await shot('26-coldboot-library');
-      if (home.signedOut) bad('a cold boot with no network showed the sign-in page');
-      else if (!home.device) bad('a cold boot with no network did not open the device Library');
-      else if (!home.manage) bad('the device Library has no Manage downloads link');
-      else if (!home.series) bad('the device Library listed no series — the identity was not restored');
-      else ok('a cold boot with no network opens the saved series');
+      if (!library.device) bad('the offline Library did not enable the filter');
+      else if (!library.manage) bad('the device Library has no Manage downloads link');
+      else if (!library.series) bad('the device Library listed no series — the identity was not restored');
+      else ok('the offline Library opens saved series');
 
       // 2. Inspect the local chapter list before cold-booting the exported reader route.
       const card = await page.$('[data-device-series] a[href*="series="]');

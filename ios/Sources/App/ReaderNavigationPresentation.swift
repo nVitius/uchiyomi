@@ -79,7 +79,7 @@ struct ReaderNavigationPresentation: Equatable, Codable {
               (items + secondary).allSatisfy({ appearance.icons[$0.id.rawValue] != nil }), appearance.icons["more"] != nil else { return false }
         if auth == .offline {
             // Older cached readers only offer the download manager offline.
-            return items.allSatisfy { $0.id == .library || $0.enabled == ($0.id == .offline) }
+            return items.allSatisfy { $0.id == .home || $0.id == .library || $0.enabled == ($0.id == .offline) }
                 && secondary.allSatisfy { !$0.enabled }
         }
         return true

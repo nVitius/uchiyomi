@@ -239,7 +239,9 @@ export function SeriesCard({ series, w = CARD_W, eager = false, note }: {
  * A chapter to go on with: Keep reading's card, and Pick back up's (v0.61.0), whose `note` says when the reading stopped
  * ("Read 3 months ago") where Keep reading names the other device it was on.
  */
-export function ContinueCard({ book, eager = false, note, keepReading = false }: {
+export function ContinueCard({ book, eager = false, note, keepReading = false, savedArtwork }: {
+  /** Offline Home supplies art from the local chapter, avoiding server thumbnails and prefetch. */
+  savedArtwork?: React.ReactElement;
   book: Book; eager?: boolean; note?: string;
   /** Keep reading's own card: its menu offers "Remove from Keep reading". Pick back up's card has no menu. */
   keepReading?: boolean;
@@ -273,11 +275,12 @@ export function ContinueCard({ book, eager = false, note, keepReading = false }:
     // The ⋯ is a sibling of the card's link, never inside it: a button in a link is two targets in one.
     <div className="group relative h-44 w-72 shrink-0 transition-transform duration-300 hover:-translate-y-1 [scroll-snap-align:start]">
     <Link
-      href={`/reader/?book=${book.id}`}
+      href={savedArtwork ? `/reader/?book=${encodeURIComponent(book.id)}&from=device` : `/reader/?book=${book.id}`}
+      prefetch={savedArtwork ? false : undefined}
       {...(keepReading ? menu.bind : {})}
       className="relative block h-full w-full overflow-hidden rounded-3xl border border-ink-700/60 shadow-lift transition-shadow duration-300 group-hover:shadow-glow"
     >
-      <Img src={img.bookThumb(book.id)} alt={book.seriesTitle} eager={eager} className="absolute inset-0 h-full w-full transition-transform duration-500 group-hover:scale-105" />
+      {savedArtwork ?? <Img src={img.bookThumb(book.id)} alt={book.seriesTitle} eager={eager} className="absolute inset-0 h-full w-full transition-transform duration-500 group-hover:scale-105" />}
       <div className="absolute inset-0 bg-linear-to-t from-black via-black/45 to-black/10" />
       <div className="absolute inset-x-0 bottom-0 p-4">
         <p className="line-clamp-1 font-display text-base font-semibold text-white">{book.seriesTitle}</p>

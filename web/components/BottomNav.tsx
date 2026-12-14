@@ -43,7 +43,7 @@ function BottomNavigation() {
   // to the Library -- a destination that changed with the server's state would surprise -- and Downloads is
   // one tap away there. Nothing at all for an account that may not download.
   const ring = useDownloadsRing();
-  // The Library and download manager both run on stored chapters. Server-only tabs stay visible.
+  // Leave server-only destinations visible but inactive while offline.
   const offline = status === 'offline';
   // An account that may not add series has nothing to do on Discover -- every route the page calls is now
   // refused for it -- so the tab is a promise the app cannot keep. The page itself says so if you type it.
@@ -56,7 +56,7 @@ function BottomNavigation() {
         <div ref={barRef} className="glass grad-border flex items-center justify-around rounded-3xl px-2 py-1.5 shadow-lift">
           {shown.map(({ href, label, Icon, match }) => {
             const active = match(path);
-            const dead = offline && href !== '/downloads' && href !== '/library';
+            const dead = offline && href !== '/' && href !== '/downloads' && href !== '/library';
             const ringed = href === '/library' && ring.show;
             return (
               <Link key={href} href={offline && href === '/library' ? DEVICE_LIBRARY : href} prefetch={offline ? false : undefined} aria-disabled={dead || undefined}
