@@ -20,6 +20,7 @@ import { AuthProvider } from '../lib/auth';
 import { SORTS, dirChoices, dirLabel, naturalDir, sortDirOf, sortString, validDir } from '../lib/librarySort';
 import { LIBRARY_LAYOUTS, gridClass, libraryLayoutOn, setLibraryLayout } from '../lib/libraryLayout';
 import { coverProgress, seriesProgress } from '../lib/seriesProgress';
+import { bustCover } from '../lib/coverBust';
 import { sortValue } from '../lib/sortValue';
 import { isTypingTarget } from '../lib/typeToSearch';
 import { setActiveLocale } from '../lib/format';
@@ -265,9 +266,28 @@ test('Comfortable is exactly the grid that shipped; Compact has more columns at 
   assert.match(gridClass('list'), /^grid grid-cols-1 /);
   const src = page();
   assert.match(src, /<div data-library-grid data-layout=\{layout\} aria-busy=\{refreshing \|\| undefined\} className=\{`relative isolate \$\{gridClass\(layout\)\}`\}>/);
-  assert.match(src, /\(layout === 'list'\s*\? <SeriesRow key=\{s\.id\} series=\{s\} eager=\{i < 12\} note=\{sortValue\(s, active\.key\)\}\s*selectable=\{selecting\} selected=\{picked\.has\(s\.id\)\} onToggle=\{\(e\) => togglePick\(s\.id, e\)\} \/>/,
+  assert.match(src, /\(layout === 'list'\s*\? <SeriesRow key=\{s\.id\} series=\{s\} eager=\{i < 12\} note=\{sortValue\(s, active\.key\)\} coverScope=\{coverScope\}\s*selectable=\{selecting\} selected=\{picked\.has\(s\.id\)\} onToggle=\{\(e\) => togglePick\(s\.id, e\)\} \/>/,
     'a list row is not the same link, select toggle and value line as a tile');
-  assert.match(src, /compact=\{layout === 'compact'\}/);
+  assert.match(src, /compact=\{layout === 'compact'\} coverScope=\{coverScope\}/);
+});
+
+test('Library passes its search scope to every layout and keeps local cover changes visible', () => {
+  const src = page();
+  assert.match(src, /return \{ \.\.\.data, coverScope: nativeCoverScope\(headers\) \};/);
+  assert.match(src, /const coverScope = authStatus === 'authed' \? sharedCoverScope\(data\?\.pages\) : undefined;/);
+  const work = series({ id: 'scope/test' });
+  const scope = '0123456789abcdef0123456789abcdef';
+  const covers = (coverScope?: string) => [
+    createElement(SeriesTile, { series: work, coverScope }),
+    createElement(SeriesTile, { series: work, coverScope, compact: true }),
+    createElement(SeriesRow, { series: work, coverScope }),
+  ].map((el) => mounted(el).match(/<img [^>]*src="([^"]+)"/)?.[1]?.replaceAll('&amp;', '&'));
+  const plain = '/img/series/scope%2Ftest/thumb?v=2';
+  assert.deepEqual(covers(), Array(3).fill(plain));
+  assert.deepEqual(covers(scope), Array(3).fill(plain + '&cs=' + scope));
+  assert.doesNotMatch(mounted(createElement(SeriesCard, { series: work })), /&amp;cs=/);
+  bustCover(work.id);
+  for (const url of covers(scope)) assert.match(url!, /thumb\?v=2&cs=0123456789abcdef0123456789abcdef&cb=\d+$/);
 });
 
 /* ================================================================ how far in */

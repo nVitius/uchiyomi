@@ -27,6 +27,15 @@ const server = http.createServer(async (req, res) => {
     const timer = setTimeout(() => { res.setHeader('Content-Type', 'application/json'); res.end('{}'); }, 10000);
     res.on('close', () => { stats[key]--; clearTimeout(timer); }); return;
   }
+  if (req.url === '/api/series/search' || req.url.startsWith('/img/series/')) {
+    const search = req.url === '/api/series/search';
+    if (!req.url.includes('/older/')) res.setHeader('X-Uchiyomi-Cover-Scope', 'a'.repeat(32));
+    if (req.url.includes('/cookie/')) res.setHeader('Set-Cookie', 'changed=test; Path=/');
+    if (req.url.includes('/private/')) res.setHeader('X-Uchiyomi-Private', '1');
+    res.setHeader('Content-Type', search ? 'application/json' : 'image/webp');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.end(search ? '{}' : 'fixture'); return;
+  }
   if (req.url === '/api/private-response') {
     res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store', 'Vary': '*', 'X-Uchiyomi-Private': '1'});
     res.end(Buffer.from([0,255,9,128])); return;

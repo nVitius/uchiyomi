@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+import { env } from '../env';
 import { claimWriterFolders, type FolderWriterClaim } from '../lib/bulkNewest';
 import { folderBusy } from '../lib/numbering';
 import { runsInside } from '../lib/updater';
@@ -5,7 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { authenticate, userIdOf, roleOf } from '../lib/auth';
 import { one, q, tx } from '../lib/db';
-import { viewCtxFor, seriesVisible, nameableIds } from '../lib/visibility';
+import { viewCtxFor, seriesVisible, nameableIds, type ViewCtx } from '../lib/visibility';
 import { ContentScopeError, defaultPrivateFor, privateBackendSupported, resolveAddScope, scopeForSeries, privateFolderOwner } from '../lib/contentScope';
 import { syncSeriesPrivacy } from '../lib/trackers';
 import { logAudit } from '../lib/audit';
@@ -13,6 +15,33 @@ import { libraryChanged } from '../lib/discoverIdentity';
 import { deleteSeries, restoreSeries, deleteSeriesFiles, forgetSeries } from '../lib/libraryAdmin';
 import { DL_ROOT } from '../lib/library';
 import { claimPrivateContentChange } from '../lib/privateFence';
+
+const coverScopeKey = createHmac('sha256', env.JWT_SECRET).update('uchiyomi/series-cover-cache/v1').digest();
+
+/** An opaque cache partition, never a credential. The cookie must independently authorize the same viewer. */
+function advertiseCoverScope(req: FastifyRequest, reply: FastifyReply): void {
+  const search = req.method === 'POST' && req.routeOptions.url === '/api/series/search';
+  const thumb = req.method === 'GET' && req.routeOptions.url === '/img/series/:id/thumb';
+  if ((!search && !thumb) || reply.statusCode !== 200) return;
+  const ctx = (req as any).viewCtx as ViewCtx | undefined;
+  if (!ctx?.userId || reply.hasHeader('X-Uchiyomi-Private') || /no-store/i.test(String(reply.getHeader('Cache-Control')))) return;
+
+  const query = req.query as Record<string, unknown>;
+  if (thumb) {
+    if ((req as any).imgCredential?.kind !== 'session' || req.headers.authorization || reply.getHeader('Content-Type') !== 'image/webp') return;
+    // Only the grid's versioned 400px cover. Reject other variants, duplicate fields and unrecognized parameters.
+    if (query.v !== '2' || typeof query.cs !== 'string') return;
+    for (const [key, value] of Object.entries(query)) {
+      if (key === 'v' || key === 'cs') continue;
+      if ((key !== 'av' && key !== 'cb') || typeof value !== 'string' || !/^\d+$/.test(value)) return;
+    }
+  }
+
+  // Grants may arrive in any order. The adult browsing preference is not a grant and doesn't apply to image bytes.
+  const grants = [ctx.userId, ctx.libraryIds ? [...ctx.libraryIds].sort() : null, ctx.maxAgeRating];
+  const scope = createHmac('sha256', coverScopeKey).update(JSON.stringify(grants)).digest('hex').slice(0, 32);
+  if (search || query.cs === scope) reply.header('X-Uchiyomi-Cover-Scope', scope);
+}
 
 /** Root onSend hook. Implicit caches must not retain a response containing private library data. */
 export async function privateResponseHeaders(req: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -22,14 +51,14 @@ export async function privateResponseHeaders(req: FastifyRequest, reply: Fastify
   // Preference/visibility metadata is never cacheable, but opening the scope
   // picker alone must not activate the account's private-content cache barrier.
   const privacyMetadata = req.url.split('?')[0].endsWith('/privacy');
-  let privateContent = false;
+  let privateContent: boolean | undefined;
   try {
     const row=await one<{private_content:boolean}>(`SELECT EXISTS(SELECT 1 FROM lib_series WHERE owner_user_id=$1 AND is_private)
       OR EXISTS(SELECT 1 FROM reading_events WHERE user_id=$1 AND is_private)
       OR EXISTS(SELECT 1 FROM read_progress WHERE user_id=$1 AND is_private)
       OR EXISTS(SELECT 1 FROM chapter_comments WHERE user_id=$1 AND is_private)
       OR EXISTS(SELECT 1 FROM chapter_reactions WHERE user_id=$1 AND is_private) AS private_content`,[uid]);
-    privateContent ||= row?.private_content === true;
+    privateContent = row?.private_content;
   } catch { privateContent=true; } // Classification failure must never turn on an implicit cache.
   if (privateContent) reply.header('X-Uchiyomi-Private', '1');
   if (privateContent || privacyMetadata) {
@@ -42,6 +71,8 @@ export async function privateResponseHeaders(req: FastifyRequest, reply: Fastify
       const vary=String(reply.getHeader('Vary') ?? '').split(',').map(v=>v.trim()).filter(Boolean);
       reply.header('Vary', [...new Set([...vary,'Authorization','Cookie'])].join(', '));
     }
+  } else if (privateContent === false) {
+    advertiseCoverScope(req, reply);
   }
 }
 

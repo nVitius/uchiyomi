@@ -42,7 +42,7 @@ test('Library tiles and list rows opt into instant covers without forcing lazy i
   const cards = read('cards.tsx');
   for (const component of ['SeriesTile', 'SeriesRow']) {
     const body = cards.split('export function ' + component + '(')[1].split('export function ')[0];
-    assert.match(body, /<Img src=\{img.seriesThumb\(series.id\)\} instantIfReady .*eager=\{eager\}/);
+    assert.match(body, /<Img src=\{libraryThumb\(series\.id, coverScope\)\} instantIfReady .*eager=\{eager\}/);
   }
   const render = fixture();
   const { image } = render(0);

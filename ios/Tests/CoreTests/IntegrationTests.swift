@@ -42,6 +42,26 @@ final class IntegrationTests {
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
 
+    @Test func testProxyOnlyLetsWebKitReuseConfirmedSeriesCovers() async throws {
+        let client = try RemoteClient(origin: origin, vault: MemoryVault())
+        defer { client.cancel() }
+        let scope = String(repeating: "a", count: 32)
+        let search = try await client.proxy(HTTPRequest(method: "POST", target: "/api/series/search",
+            headers: ["authorization": "Bearer fixture-access"], body: Data())).collected()
+        #expect(search.headers["X-Uchiyomi-Cover-Scope"] == scope)
+        #expect(String(decoding: search.encodedHeaders(), as: UTF8.self).contains("Cache-Control: no-store\r\n"))
+
+        for id in ["ordinary", "older", "private", "cookie"] {
+            let request = HTTPRequest(method: "GET", target: "/img/series/\(id)/thumb?v=2&cs=\(scope)", headers: [:], body: Data())
+            let reply = await client.proxy(request)
+            let expected = id == "ordinary" ? "private, max-age=60" : "no-store"
+            #expect(String(decoding: reply.encodedHeaders(), as: UTF8.self).contains("Cache-Control: \(expected)\r\n"))
+            #expect(reply.headers["X-Uchiyomi-Cover-Scope"] == nil)
+            let body = try await reply.collected().body
+            #expect(body == Data("fixture".utf8))
+        }
+    }
+
     @Test func testFileBackedUploadLargerThanOldLimitKeepsItsBytes() async throws {
         let client = try RemoteClient(origin: origin, vault: MemoryVault())
         defer { client.cancel() }

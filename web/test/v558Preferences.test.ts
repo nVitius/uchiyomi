@@ -25,7 +25,7 @@ test('a valid Library URL sort wins for this visit, then the account default, th
   assert.match(src, /const dir: SortDir = sortDirOf\(active, params\.get\('dir'\), validSort\(urlSort\) \? null : user\?\.settings\?\.librarySortDir\);/,
     'the direction does not follow the URL, then the account (with its own order only), then the order\'s natural one');
   assert.match(src, /const sortBy = sortString\(active, dir\);/);
-  assert.match(src, /api<Page<Series>>\('\/api\/series\/search', \{ json: \{ page: pageParam, size: 40, sort: sortBy, condition/,
+  assert.match(src, /apiWithHeaders<Page<Series>>\('\/api\/series\/search', \{\s*json: \{ page: pageParam, size: 40, sort: sortBy, condition/,
     'the resolved sort does not control the series query');
 });
 

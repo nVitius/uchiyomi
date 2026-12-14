@@ -5,7 +5,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { api, apiWithHeaders, ApiError } from '@/lib/api';
+import { nativeCoverScope, sharedCoverScope } from '@/lib/libraryCovers';
 import { Page, Series } from '@/lib/types';
 import { SeriesRow, SeriesTile } from '@/components/cards';
 import { sortValue } from '@/lib/sortValue';
@@ -216,8 +217,12 @@ function LibraryInner() {
     // last, else the original -- whose caption names the work's languages (SeriesTile). Reintroduce by dropping the
     // flag: "the Library asks for one card per work" in library.test.ts fails, and Blue Lock sits on the shelf twice.
     // `query` (v0.60.0) is the title search, which the server ANDs with the filters and the order.
-    queryFn: ({ pageParam }) =>
-      api<Page<Series>>('/api/series/search', { json: { page: pageParam, size: 40, sort: sortBy, condition, query: q || undefined, collapseEditions: true } }),
+    queryFn: async ({ pageParam }) => {
+      const { data, headers } = await apiWithHeaders<Page<Series>>('/api/series/search', {
+        json: { page: pageParam, size: 40, sort: sortBy, condition, query: q || undefined, collapseEditions: true },
+      });
+      return { ...data, coverScope: nativeCoverScope(headers) };
+    },
     getNextPageParam: (last) => (last.last ? undefined : last.number + 1),
     // A new order, filter or search keeps the shelf it replaces on screen -- dimmed, a line running along its top --
     // until the first page of the new one lands, rather than blanking to skeletons and losing the scroll (v0.60.0). Only
@@ -550,6 +555,7 @@ function LibraryInner() {
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage, view]);
 
   const items = data?.pages.flatMap((p) => p.content) ?? [];
+  const coverScope = authStatus === 'authed' ? sharedCoverScope(data?.pages) : undefined;
   const currentMoveLibrary = currentSelectionLibrary(picked, items);
   const total = data?.pages[0]?.totalElements;
 
@@ -759,11 +765,11 @@ function LibraryInner() {
               <div key={i} className={layout === 'list' ? 'skeleton h-[5.5rem] rounded-2xl' : `skeleton aspect-[2/3] ${layout === 'compact' ? 'rounded-xl' : 'rounded-2xl'}`} />
             ))
           : items.map((s, i) => (layout === 'list'
-            ? <SeriesRow key={s.id} series={s} eager={i < 12} note={sortValue(s, active.key)}
+            ? <SeriesRow key={s.id} series={s} eager={i < 12} note={sortValue(s, active.key)} coverScope={coverScope}
                 selectable={selecting} selected={picked.has(s.id)} onToggle={(e) => togglePick(s.id, e)} />
             // v0.58.0: under the title, the value the shelf is sorted by ("★ 84", "312K readers", "★ 4/5"), for the five
             // orders whose answer is not on the card already; nothing for the four older ones.
-            : <SeriesTile key={s.id} series={s} eager={i < 12} note={sortValue(s, active.key)} compact={layout === 'compact'}
+            : <SeriesTile key={s.id} series={s} eager={i < 12} note={sortValue(s, active.key)} compact={layout === 'compact'} coverScope={coverScope}
                 selectable={selecting} selected={picked.has(s.id)} onToggle={(e) => togglePick(s.id, e)} />
             ))}
       </div>
