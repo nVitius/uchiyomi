@@ -17,6 +17,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     private let delegates = OperationQueue()
     private let configuration: URLSessionConfiguration
     private var removed = Set<UUID>()
+    private var clearedGrants = Set<String>()
     private var reconciled = false
     private var activity: DownloadActivityReporter?
     private var backgroundCompletion: (() -> Void)?
@@ -70,7 +71,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
                     }
                     for prior in jobs {
                         guard let job = try? self.store.job(forTask: prior.taskKey) else { continue }
-                        if !job.active { try? self.grants.remove(job) }
+                        if !job.active { try? self.clearGrant(job) }
                         else if !keys.contains(job.taskKey) { _ = try? self.recover(job) }
                     }
                 }
@@ -111,10 +112,19 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         task.resume()
     }
 
+    // A terminal job no longer needs a grant to read its file. Retry failed Keychain
+    // cleanup on a later poll or release, without failing the whole status snapshot.
+    // Remember only successful deletions, scoped to this attempt and process.
+    private func clearGrant(_ job: Job) throws {
+        guard !clearedGrants.contains(job.taskKey) else { return }
+        try grants.remove(job)
+        clearedGrants.insert(job.taskKey)
+    }
+
     private func recover(_ job: Job) throws -> Job {
         let recovered = try store.recover(job)
         activity?.record(recovered)
-        try grants.remove(job)
+        try? clearGrant(job)
         return recovered
     }
 
@@ -208,8 +218,9 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             try status([job], batch: false, finish: finish)
         case "DELETE":
             if let job {
-                try grants.remove(job)
+                try clearGrant(job)
                 try store.remove(job)
+                clearedGrants.remove(job.taskKey)
                 activity?.remove(job)
                 if job.active {
                     session.getAllTasks { tasks in tasks.filter { $0.taskDescription == job.taskKey }.forEach { $0.cancel() } }
@@ -254,7 +265,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             }
             // A force-quit can leave a file or an interrupted job without a URLSession task.
             if job.active { job = try recover(job) }
-            else { try grants.remove(job) }
+            else { try? clearGrant(job) }
             return Progress(state: job.state, received: job.bytes, total: job.state == .ready ? job.bytes : nil)
         }
         if batch { return try Progress.batchResponse(results) }
@@ -268,6 +279,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
                 do {
                     try self.grants.removeProfile(id)
                     try self.store.removeProfile(id)
+                    self.clearedGrants = self.clearedGrants.filter { !$0.hasPrefix(id.uuidString + "/") }
                     self.activity?.removeProfile(id)
                     self.removed.insert(id)
                     self.session.getAllTasks { tasks in
@@ -282,7 +294,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         // URLSession deletes its temporary file on return. Move it before releasing this delegate callback.
         guard let job = try? store.job(forTask: downloadTask.taskDescription), job.active else { return }
-        defer { try? grants.remove(job) }
+        defer { try? clearGrant(job) }
         do { try store.finish(job, response: downloadTask.response, temporary: location) }
         catch { try? store.fail(job) }
         if let result = try? store.read(job.profile, job.id) { activity?.record(result) }
@@ -302,7 +314,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         guard let job = try? store.job(forTask: task.taskDescription), job.active || error != nil else { return }
         try? store.fail(job)
         if let result = try? store.read(job.profile, job.id) { activity?.record(result) }
-        try? grants.remove(job)
+        try? clearGrant(job)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { openDB } from 'idb';
 import { setCurrentUser } from '../lib/api';
 import { downloadChapter, getOfflineChapter, getPageBlob } from '../lib/downloads';
-import { openChapterBundle, stagedChapter } from '../lib/offlineTransfer';
+import { DeviceDownloaderUnavailable, inspectTransfer, openChapterBundle, stagedChapter } from '../lib/offlineTransfer';
 
 const owner = 'reader', book = 'chapter', series = 'series';
 
@@ -29,6 +29,26 @@ const chapter = () => Buffer.concat([header(manifest()), size(5), Buffer.from('f
 function readChunks(data: Buffer, limit: number) {
   return async (offset: number) => Uint8Array.from(data.subarray(offset, offset + limit)).buffer;
 }
+
+test('a local timeout, unreadable status or busy gateway is not a missing transfer', async t => {
+  setCurrentUser(owner);
+  let reply: Response | undefined;
+  t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort(new DOMException('Timeout', 'TimeoutError')));
+  t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (reply) return reply;
+    init?.signal?.throwIfAborted();
+    throw new Error('Missing local timeout');
+  });
+  const inspect = () => inspectTransfer(owner, 'existing-handle');
+  await assert.rejects(inspect, DeviceDownloaderUnavailable);
+  for (reply of [new Response(null, { status: 503 }), Response.json(null), Response.json({ state: 'ready', received: -1, total: null })]) {
+    await assert.rejects(inspect, DeviceDownloaderUnavailable);
+  }
+  reply = new Response(null, { status: 403 });
+  await assert.rejects(inspect, /rejected/);
+  reply = new Response(null, { status: 404 });
+  assert.equal(await inspect(), null);
+});
 
 test('reads only the manifest initially and handles frames split across short chunk reads', async () => {
   const info = manifest(), data = chapter();
