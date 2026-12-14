@@ -54,6 +54,14 @@ test('links preserve local navigation and keep search text and opaque IDs distin
   assert.equal(deviceReaderHref('a#1'), '/reader/?book=a%231&from=device');
 });
 
+test('opening a filtered server chapter uses the resolved progress even when a saved copy remembers another page', () => {
+  const link = '/reader/?book=ch&from=device&page=';
+  assert.equal(deviceReaderHref('ch', { page: 4, completed: false }), link + '4');
+  assert.equal(deviceReaderHref('ch', { page: 9, completed: true }), link + '1');
+  assert.equal(deviceReaderHref('ch', { page: 0, completed: false }), link + '1');
+  assert.equal(deviceReaderHref('ch', null), link + '1');
+});
+
 test('filtering preserves the Series query and does not take over server Downloads', () => {
   const filtered = new URL(deviceLibraryHref(undefined, undefined, 'view=downloads&folder=old&q=books&sort=read&dir=asc&lib=1'), 'https://example.test');
   assert.equal(deviceOnly(filtered.searchParams), true);

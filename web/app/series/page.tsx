@@ -1802,9 +1802,7 @@ function SeriesInner() {
   const notesHref = `/moments/?series=${encodeURIComponent(id)}`;
   const openChapter = (book: Book) => {
     if (!onDevice) return router.push('/reader/?book=' + encodeURIComponent(book.id));
-    const progress = book.readProgress;
-    const page = progress && !progress.completed && progress.page > 0 ? '&page=' + progress.page : '';
-    router.push(deviceReaderHref(book.id) + page);
+    router.push(deviceReaderHref(book.id, book.readProgress ?? null));
   };
   const openReader = () => { if (resumeBook) openChapter(resumeBook); };
   // While the chapters load the button waits with no words rather than guessing them; a series with none says so at once.

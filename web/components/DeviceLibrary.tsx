@@ -181,8 +181,8 @@ export function DeviceLibrary({ ownerId, offline, children }: { ownerId: string;
     : 'asc';
   const matches = useMemo(() => deviceMatches(collection, query, active.key, dir), [collection, query, active, dir]);
   const current = params.toString();
-  const setParam = (name: string, value: string) => {
-    const next = deviceParams(current);
+  const setParam = (name: string, value: string, search?: string) => {
+    const next = deviceParams(current, undefined, search);
     if (value) next.set(name, value); else next.delete(name);
     if (name === 'sort') next.delete('dir');
     if (name === 'dir') next.set('sort', active.key);
@@ -213,7 +213,7 @@ export function DeviceLibrary({ ownerId, offline, children }: { ownerId: string;
         <LibraryToolbar {...sortProps} onSortSheet={() => setSortSheet(true)}
           q={query} onSearch={value => setParam('q', value)}
           layout={layout} onLayout={value => { setLayout(value); setLibraryLayout(value); }}
-          device={<DeviceFilter active offline={offline} onToggle={() => setParam('device', '')} />}
+          device={{ active: true, offline, onToggle: search => setParam('device', '', search) }}
           className="mt-3 lg:sticky lg:top-[var(--topbar-h)] lg:z-20 lg:mt-4 lg:border-b lg:border-ink-800/60 lg:bg-ink-950/80 lg:py-3 lg:backdrop-blur-xl"
         />
       </header>
