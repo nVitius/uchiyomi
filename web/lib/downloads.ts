@@ -412,8 +412,13 @@ export async function downloadChapter(
   let active = activeDownloads.get(key);
   if (!active) {
     const listeners = new Set<PageProgress>();
-    const pending = saveChapter(bookId, actor, (done, total, received) => listeners.forEach(fn => fn(done, total, received)), staged, attemptId)
-      .finally(() => activeDownloads.delete(key));
+    const progress: PageProgress = (done, total, received) => listeners.forEach(fn => fn(done, total, received));
+    const save = (attempt?: string) => saveChapter(bookId, actor, progress, staged, attempt);
+    // Queue jobs already hold their own lock. Smart Offline can start independently in two tabs.
+    // Reuse its cleanup scope only while holding the per-chapter lock.
+    const pending = (!attemptId && globalThis.navigator?.locks
+      ? navigator.locks.request('uchiyomi-offline-direct-' + key, () => save('direct'))
+      : save(attemptId)).finally(() => activeDownloads.delete(key));
     active = { pending, listeners, attemptId };
     activeDownloads.set(key, active);
   } else if (attemptId && attemptId !== active.attemptId) {
@@ -428,11 +433,10 @@ export async function downloadChapter(
 async function saveChapter(bookId: string, actor: string, onProgress: PageProgress, source?: StagedChapter, attemptId?: string): Promise<OfflineChapter> {
   const d = await db();
   assertActor(actor);
-  const attempt = attemptId ?? 'direct';
-  await clearOfflineAttempt(bookId, actor, attempt);
+  if (attemptId) await clearOfflineAttempt(bookId, actor, attemptId);
   assertActor(actor);
   const key = chapterKey(bookId, actor);
-  const pageSet = attempt + ':' + crypto.randomUUID();
+  const pageSet = (attemptId ? attemptId + ':' : '') + crypto.randomUUID();
   const prefix = pagePrefix({ key, pageSet });
   const range = pageRange(prefix);
   const manifest = source?.manifest ?? await api<DownloadManifest>(`/api/books/${bookId}/download-manifest`, { expectedOwnerId: actor });

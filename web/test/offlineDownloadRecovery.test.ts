@@ -47,6 +47,21 @@ test('restarting or dismissing an attempt clears every orphaned page for that at
   } finally { db.close(); }
 });
 
+test('without Web Locks, a direct save leaves another tab’s unfinished pages alone', async t => {
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'locks');
+  Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+  t.after(() => { if (previous) Object.defineProperty(navigator, 'locks', previous); else Reflect.deleteProperty(navigator, 'locks'); });
+  const book = 'parallel-tabs';
+  await isDownloaded(book, owner);
+  const db = await openDB('yomi-offline');
+  t.after(() => db.close());
+  const key = owner + ':' + book + ':copy:direct:other-tab:1';
+  await db.put('pages', new Blob(['in flight']), key);
+  await downloadChapter(book, undefined, owner, source(book));
+  assert.equal(await (await db.get('pages', key)).text(), 'in flight');
+  assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'page');
+});
+
 test('a replacement writes each Blob once and keeps the previous copy readable until publication', async t => {
   const book = 'single-write', attempt = 'same-handle';
   const first = await downloadChapter(book, undefined, owner, source(book, 'first'), attempt);
