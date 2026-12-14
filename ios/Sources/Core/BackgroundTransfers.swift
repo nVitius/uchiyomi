@@ -84,12 +84,26 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     func refreshProgress() {
         queue.async {
             guard self.activity?.hasPendingTransfers == true else { return }
-            self.session.getAllTasks { tasks in
-                self.queue.async {
-                    for task in tasks { self.reportProgress(of: task) }
-                    self.activity?.flush()
-                }
+            self.sampleProgress(in: self.session)
+        }
+    }
+
+    private func sampleProgress(in session: URLSession, completion: (() -> Void)? = nil) {
+        session.getAllTasks { tasks in
+            self.queue.async {
+                for task in tasks { self.reportProgress(of: task) }
+                self.finishReporting(completion)
             }
+        }
+    }
+
+    private func finishReporting(_ completion: (() -> Void)?) {
+        activity?.flush()
+        guard let completion else { return }
+        let delivery = activity?.delivery
+        Task { @MainActor in
+            await delivery?.value
+            completion()
         }
     }
 
@@ -320,11 +334,12 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let completion = backgroundCompletion
         backgroundCompletion = nil
-        activity?.flush()
-        let delivery = activity?.delivery
-        Task { @MainActor in
-            await delivery?.value
-            completion?()
+        // A wake for one chapter can be our only chance to report the bytes received
+        // by the other transfers while the reader was suspended.
+        if activity?.hasPendingTransfers == true {
+            sampleProgress(in: session, completion: completion)
+        } else {
+            finishReporting(completion)
         }
     }
 

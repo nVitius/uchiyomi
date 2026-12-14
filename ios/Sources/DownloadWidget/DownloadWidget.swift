@@ -12,14 +12,12 @@ private extension DownloadActivityAttributes.ContentState {
         return "arrow.down.circle"
     }
 
-    var byteProgress: Double? {
-        guard let expectedBytes, expectedBytes > 0 else { return nil }
-        return min(1, max(0, Double(receivedBytes) / Double(expectedBytes)))
-    }
-
     var chapterSummary: Text {
         if failed > 0 {
             return Text("\(transferred) of \(total) transferred · \(failed) failed")
+        }
+        if transferred == 0 {
+            return total == 1 ? Text("Downloading 1 chapter") : Text("Downloading \(total) chapters")
         }
         return Text("\(transferred) of \(total) transferred")
     }
@@ -33,19 +31,27 @@ private struct TransferProgress: View {
         VStack(alignment: .leading, spacing: 5) {
             state.chapterSummary.font(.subheadline)
             if !state.finished {
-                if isStale {
-                    Text("Last reported progress").font(.caption).foregroundStyle(.secondary)
+                if let progress = state.transferProgress {
+                    ProgressView(value: progress)
+                        .tint(downloadAccent)
+                        .accessibilityHidden(true)
                 }
-                let progress = state.byteProgress ?? Double(state.transferred) / Double(max(1, state.total))
-                ProgressView(value: progress)
-                    .tint(downloadAccent)
-                    .accessibilityHidden(true)
                 if let expected = state.expectedBytes, expected > 0 {
                     Text("\(state.receivedBytes.formatted(.byteCount(style: .file))) of \(expected.formatted(.byteCount(style: .file)))")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if state.receivedBytes > 0 {
                     Text("\(state.receivedBytes.formatted(.byteCount(style: .file))) received")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if isStale {
+                    Group {
+                        if let date = state.updatedAt {
+                            Text("Last update at \(date, style: .time) · Open to refresh")
+                        } else {
+                            Text("Open Uchiyomi to refresh progress")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -81,7 +87,10 @@ struct DownloadWidget: Widget {
                     .foregroundStyle(downloadAccent)
                     .accessibilityLabel("Uchiyomi downloads")
             } compactTrailing: {
-                if let progress = context.state.byteProgress, !context.state.finished {
+                if context.isStale && !context.state.finished {
+                    Image(systemName: "clock")
+                        .accessibilityLabel("Waiting for a progress update")
+                } else if let progress = context.state.byteProgress, !context.state.finished {
                     Text(progress, format: .percent.precision(.fractionLength(0)))
                         .monospacedDigit()
                 } else {

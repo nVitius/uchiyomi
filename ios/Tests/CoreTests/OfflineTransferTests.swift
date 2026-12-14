@@ -38,6 +38,10 @@ private final class ChapterTransferProtocol: URLProtocol {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": "application/octet-stream", "Content-Length": String(data.count)])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if request.url?.lastPathComponent == "partial" {
+            client?.urlProtocol(self, didLoad: data.prefix(8))
+            return // Keep this task running while another transfer wakes the app.
+        }
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -294,6 +298,44 @@ struct OfflineTransferTests {
         let orphan = session.downloadTask(with: item.endpoint)
         try service.restoreSuspendedTask(orphan)
         #expect(orphan.state == .canceling || orphan.state == .completed)
+    }
+
+    @Test @MainActor func backgroundWakeReportsSiblingBytesBeforeCompletion() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OfflineTransferStore(root: root), pending = job()
+        try store.save(pending)
+        try store.save(job()) // A missing task may still be awaiting its completion callback.
+        let service = BackgroundTransfers(root: root, configuration: .ephemeral, grants: FixtureGrants())
+        // A separate session advances without delivering any byte callbacks to the service.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChapterTransferProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: pending.endpoint.appendingPathComponent("partial"))
+        task.taskDescription = pending.taskKey
+        task.resume()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while task.countOfBytesReceived == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(task.countOfBytesReceived == 8)
+
+        var last: DownloadActivityProgress.Snapshot?
+        var completed = false
+        service.observeDownloads { @MainActor state, _ in last = state }
+        service.restore {
+            MainActor.assertIsolated()
+            #expect(last?.receivedBytes == 8)
+            #expect(last?.total == 2 && last?.failed == 0)
+            completed = true
+        }
+        // Wait for restore to install its completion on the serial delegate queue.
+        _ = await service.respond(try batch([]), profile: profile)
+        service.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        while !completed && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(completed)
     }
 
     @Test func enqueueAndDownloadDelegateDriveTheActivityBeforeWebImport() async throws {

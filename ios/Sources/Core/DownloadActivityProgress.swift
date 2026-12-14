@@ -17,11 +17,13 @@ struct DownloadActivityProgress: Codable {
         let failed: Int
         let receivedBytes: Int64
         let expectedBytes: Int64?
+        var updatedAt: Date?
         var finished: Bool { transferred + failed == total }
     }
 
     private(set) var id = UUID()
     private(set) var chapters: [UUID: Chapter] = [:]
+    var updatedAt: Date?
     var snapshot: Snapshot {
         var transferred = 0, failed = 0
         var received: Int64 = 0, expected: Int64? = 0
@@ -33,7 +35,7 @@ struct DownloadActivityProgress: Codable {
             else { expected = nil }
         }
         return Snapshot(id: id, total: chapters.count, transferred: transferred, failed: failed,
-                        receivedBytes: received, expectedBytes: expected)
+                        receivedBytes: received, expectedBytes: expected, updatedAt: updatedAt)
     }
 
     mutating func record(_ job: OfflineTransferStore.Job) {
@@ -94,7 +96,15 @@ final class DownloadActivityReporter {
         batch = newWave ? DownloadActivityProgress() : saved ?? DownloadActivityProgress()
         // An imported chapter may no longer have its transfer record; the checkpoint keeps its count.
         batch.reconcile(jobs)
-        changed(immediate: true, canStart: (saved == nil || newWave) && !batch.chapters.isEmpty)
+        // Reopening an unchanged checkpoint must not make old progress look current.
+        if saved?.snapshot != batch.snapshot {
+            batch.updatedAt = Date()
+        } else if batch.updatedAt == nil {
+            // Checkpoints written before the timestamp was added.
+            batch.updatedAt = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }
+        dirty = true
+        flush(canStart: (saved == nil || newWave) && !batch.chapters.isEmpty)
     }
 
     var hasPendingTransfers: Bool {
@@ -134,6 +144,7 @@ final class DownloadActivityReporter {
     }
 
     private func changed(immediate: Bool = false, canStart: Bool = false, checkpoint: Bool = true) {
+        batch.updatedAt = Date()
         dirty = true
         // Structural changes can be followed by the web reader deleting the staged file.
         // Persist their counts immediately; subsequent byte callbacks can be coalesced.

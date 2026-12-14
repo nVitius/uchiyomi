@@ -69,9 +69,36 @@ struct DownloadActivityTests {
         await prior.delivery?.value
         let published = try #require(await captured.last)
         #expect(published.receivedBytes == 500 && published.expectedBytes == 1200)
+        #expect(published.updatedAt != nil)
         let restored = DownloadActivityReporter(root: root, jobs: [item], queue: queue, sink: sink)
         await restored.delivery?.value
         #expect(await captured.last == published)
+    }
+
+    @Test func legacyCheckpointUsesFileDateUntilProgressChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let item = job()
+        var saved = DownloadActivityProgress()
+        saved.record(item)
+        saved.progress(item.attempt, received: 500, expected: -1)
+        let file = root.appendingPathComponent("live-activity.json")
+        try JSONEncoder().encode(saved).write(to: file)
+        let old = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        func timestamp() throws -> Date? {
+            try JSONDecoder().decode(DownloadActivityProgress.self, from: Data(contentsOf: file)).updatedAt
+        }
+        let reporter = DownloadActivityReporter(root: root, jobs: [item], queue: .init(label: "activity-restore")) { _, _ in }
+        reporter.progress(taskKey: item.taskKey, received: 500, expected: -1)
+        reporter.flush()
+        #expect(try timestamp() == old)
+        reporter.progress(taskKey: item.taskKey, received: 900, expected: -1)
+        reporter.flush()
+        await reporter.delivery?.value
+        let updated = try #require(try timestamp())
+        #expect(updated > old)
     }
 
     @Test func reconnectReconcilesMissingTasksAndProfileRemoval() {
