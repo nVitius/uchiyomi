@@ -65,9 +65,9 @@ final class ReaderLifecycleTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
-    private func waitForPath(_ model: ReaderModel, _ path: String) async throws {
+    private func waitForPath(_ model: ReaderModel, _ path: String, attempts: Int = 100) async throws {
         let view = try XCTUnwrap(model.webView)
-        for _ in 0..<100 {
+        for _ in 0..<attempts {
             if (try? await view.evaluateJavaScript("document.readyState === 'complete' && location.pathname === '\(path)'")) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -114,6 +114,92 @@ final class ReaderLifecycleTests: XCTestCase {
         try KeychainCookieVault(profileID: profile.id).remove()
         try await removeFixtureStore(profile.id)
         try FileManager.default.removeItem(at: root)
+    }
+
+    private func withPreparedReader(_ check: (ReaderModel, WKWebView) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = ProfileStore(root: root)
+        let profile = try store.profile(for: URL(string: "https://127.0.0.1:9")!, in: .init())
+        try store.save(.init(profiles: [profile], selectedID: profile.id))
+        let cache = AssetCache(root: store.directory(for: profile).appendingPathComponent("ui"))
+        let ui = try await cache.prepare(client: ReaderFixture(revision: "recovery")) { _, _ in }
+        try await cache.confirm(ui)
+        let model = ReaderModel(root: root, assetClient: { _ in UnavailableReaderFixture() })
+        do {
+            await model.restore()
+            try await waitForPath(model, "/")
+            try await check(model, XCTUnwrap(model.webView))
+            XCTAssertNil(model.error)
+            let cookies = await model.webView?.configuration.websiteDataStore.httpCookieStore.allCookies()
+            XCTAssertTrue(cookies?.first { $0.name == "uchiyomi_gateway" }?.isHTTPOnly == true)
+            let visible = try await model.webView?.evaluateJavaScript("document.cookie.includes('uchiyomi_gateway=')") as? Bool
+            XCTAssertEqual(visible, false)
+        } catch {
+            await model.addServer()
+            try? KeychainCookieVault(profileID: profile.id).remove()
+            try? await removeFixtureStore(profile.id)
+            try? FileManager.default.removeItem(at: root)
+            throw error
+        }
+        await model.addServer()
+        try KeychainCookieVault(profileID: profile.id).remove()
+        try await removeFixtureStore(profile.id)
+        try FileManager.default.removeItem(at: root)
+    }
+
+    private func loseGatewayCookie(_ view: WKWebView) async throws {
+        let store = view.configuration.websiteDataStore.httpCookieStore
+        let cookies = await store.allCookies()
+        let cookie = try XCTUnwrap(cookies.first { $0.name == "uchiyomi_gateway" })
+        await store.deleteCookie(cookie)
+        let remaining = await store.allCookies()
+        XCTAssertFalse(remaining.contains { $0.name == cookie.name })
+    }
+
+    func testResumeRestoresGatewayCookieWithoutReloading() async throws {
+        try await withPreparedReader { model, view in
+            _ = try await view.evaluateJavaScript("history.pushState(null, '', '/reader/?book=1'); window.currentPage = 12")
+            model.suspend()
+            try await loseGatewayCookie(view)
+            let denial = try await view.callAsyncJavaScript("""
+                const response = await fetch('/downloads/', {cache: 'no-store'});
+                return response.status === 403 && (await response.json()).error === 'local_access_denied';
+                """, arguments: [:], in: nil, contentWorld: .page) as? Bool
+            XCTAssertEqual(denial, true, "A subresource request must not trigger document recovery")
+            await model.resume()
+            let status = try await view.callAsyncJavaScript("""
+                return (await fetch('/downloads/', {cache: 'no-store'})).status
+                """, arguments: [:], in: nil, contentWorld: .page) as? Int
+            XCTAssertEqual(status, 200)
+            XCTAssertTrue(model.webView === view)
+            let retained = try await view.evaluateJavaScript("location.pathname + location.search === '/reader/?book=1' && window.currentPage === 12") as? Bool
+            XCTAssertEqual(retained, true)
+        }
+    }
+
+    func testNavigationRecoversLostGatewayCookie() async throws {
+        try await withPreparedReader { model, view in
+            _ = try await view.evaluateJavaScript("localStorage.setItem('readingPosition', '12'); true")
+            try await loseGatewayCookie(view)
+            let target = try XCTUnwrap(URL(string: "/reader/?book=fixture-2#page-12", relativeTo: view.url)?.absoluteURL)
+            view.load(URLRequest(url: target))
+            // Allow time for both the canceled load and the replacement document.
+            try await waitForPath(model, "/reader/", attempts: 250)
+            // A JSON 403 also finishes loading at the requested URL.
+            let title = try await view.evaluateJavaScript("document.title") as? String
+            XCTAssertEqual(title, "Reader fixture recovery")
+            XCTAssertEqual(view.url, target)
+            let position = try await view.evaluateJavaScript("localStorage.getItem('readingPosition')") as? String
+            XCTAssertEqual(position, "12")
+
+            // A later, independent loss must also recover at the default launch URL.
+            try await loseGatewayCookie(view)
+            let root = try XCTUnwrap(URL(string: "/", relativeTo: target)?.absoluteURL)
+            view.load(URLRequest(url: root))
+            try await waitForPath(model, "/", attempts: 250)
+            let home = try await view.evaluateJavaScript("document.title") as? String
+            XCTAssertEqual(home, "Reader fixture recovery")
+        }
     }
 
     func testManualRecoveryCannotReopenKnownIncompatibleBackend() async throws {

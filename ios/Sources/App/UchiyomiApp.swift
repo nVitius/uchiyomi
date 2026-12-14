@@ -148,7 +148,7 @@ struct ReaderView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if model.webView != nil && model.showServerFallback {
+                if model.webView != nil && model.showServerFallback && model.error == nil {
                     Button("Servers") { model.showingServers = true }
                         .font(.footnote.weight(.semibold)).foregroundStyle(ReaderTheme.accent)
                         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -337,10 +337,7 @@ private struct ReaderWebView: UIViewRepresentable {
     let view: WKWebView
     let model: ReaderModel
     var navigationLayout: NativeNavigationLayout?
-    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
     func makeUIView(context: Context) -> WKWebView {
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
         if model.webView === view {
             model.navigationBridge?.setAvailable(navigationLayout == .side)
             model.appActions?.setNavigationLayout(navigationLayout)
@@ -352,41 +349,5 @@ private struct ReaderWebView: UIViewRepresentable {
         guard model.webView === view else { return }
         model.navigationBridge?.setAvailable(navigationLayout == .side)
         model.appActions?.setNavigationLayout(navigationLayout)
-    }
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let model: ReaderModel
-        init(model: ReaderModel) { self.model = model }
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            model.readerDocumentStarted(webView)
-        }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard model.webView === webView else { return }
-            model.appActions?.documentDidFinish()
-            model.navigationBridge?.documentDidFinish()
-        }
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            guard model.webView === webView, navigationAction.targetFrame == nil, let url = navigationAction.request.url else { return nil }
-            if model.isLocal(url) { webView.load(navigationAction.request) }
-            else if navigationAction.navigationType == .linkActivated, ["https", "http", "mailto"].contains(url.scheme ?? "") { UIApplication.shared.open(url) }
-            return nil
-        }
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard model.webView === webView, let url = navigationAction.request.url else { decisionHandler(.cancel); return }
-            if model.isLocal(url) {
-                decisionHandler(.allow)
-            } else {
-                decisionHandler(.cancel)
-                if navigationAction.navigationType == .linkActivated, ["https", "http", "mailto"].contains(url.scheme ?? "") {
-                    UIApplication.shared.open(url)
-                }
-            }
-        }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { model.navigationFailed(webView, error: error) }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard model.webView === webView else { return }
-            model.appActions?.reset()
-            Task { await model.reload() }
-        }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { model.navigationFailed(webView, error: error) }
     }
 }
