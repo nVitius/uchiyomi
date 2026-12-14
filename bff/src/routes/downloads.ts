@@ -8,8 +8,7 @@ import { content } from '../lib/backend';
 import { viewCtxFor, type ViewCtx, hideAdult } from '../lib/visibility';
 import { authenticate, userIdOf, roleOf, REFRESH_COOKIE, validateRefreshToken, withoutCredential } from '../lib/auth';
 
-import { Readable } from 'node:stream';
-import { issueTransferGrant, readTransferGrant, chapterBundle } from '../lib/offlineTransfer';
+import { issueTransferGrant, readTransferGrant, chapterStream } from '../lib/offlineTransfer';
 import { offlinePageReader } from './images';
 import { clientZone } from '../lib/clientAddr';
 
@@ -112,7 +111,7 @@ async function recordDownload(uid: string, b: z.infer<typeof deviceDownload>, ke
 }
 
 export default async function downloadRoutes(app: FastifyInstance) {
-  app.get(TRANSFER_PATH, { exposeHeadRoute: false }, async (req, reply) => {
+  app.get(TRANSFER_PATH, { exposeHeadRoute: false, compress: false }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store').header('Vary', '*');
     const challenge = () => reply.code(401).header('WWW-Authenticate', 'Basic realm="Uchiyomi Offline Transfer"').send({ error: 'invalid_transfer' });
     const grant = readTransferGrant(req.headers.authorization);
@@ -131,9 +130,9 @@ export default async function downloadRoutes(app: FastifyInstance) {
     const book = await downloadableBook(ctx, grant.bookId, reply);
     if (!book) return reply;
     const manifest = { ...await downloadManifest(ctx, grant.ownerId, grant.bookId, book), ownerId: grant.ownerId };
-    const reader = offlinePageReader(ctx, grant.bookId);
-    const bundle = chapterBundle(manifest, reader.read, reader.close);
-    return reply.type('application/octet-stream').send(Readable.from(bundle, { objectMode: false }));
+    const { contentLength, stream } = await chapterStream(manifest, offlinePageReader(ctx, grant.bookId));
+    if (contentLength !== undefined) reply.header('Content-Length', contentLength);
+    return reply.type('application/octet-stream').send(stream);
   });
   await app.register(authenticatedDownloads);
 }

@@ -394,11 +394,16 @@ export async function cbzPageAt(
 
 /** A CBZ transfer can share its sorted directory while still inflating only the requested page. */
 function openZipPages(path: string) {
-  const zip = new StreamZip.async({ file: path });
-  const listing: Promise<string[]> = zip.entries().then(zipPageNames);
+  const zip: import('node-stream-zip').StreamZipAsync = new StreamZip.async({ file: path });
+  const listing = zip.entries().then(entries => ({ entries, names: zipPageNames(entries) }));
   return {
+    // The transfer carries the original images, so use the uncompressed member sizes.
+    async pageSizes() {
+      const { entries, names } = await listing;
+      return names.map(name => entries[name].size);
+    },
     async read(index: number) {
-      const names = await listing;
+      const { names } = await listing;
       const name = names[index];
       return name ? { name, bytes: await zipEntryCapped(zip, name), total: names.length } : null;
     },
@@ -408,7 +413,7 @@ function openZipPages(path: string) {
 
 export function openChapterPages(path: string) {
   if (chapterKind(path) === 'zip') return openZipPages(path);
-  return { read: (index: number) => cbzPageAt(path, index), close: async () => {} };
+  return { pageSizes: undefined, read: (index: number) => cbzPageAt(path, index), close: async () => {} };
 }
 
 /** Real pixel dimensions of every page (CBZ/CBR/folder). The reader needs these to reserve the right height
