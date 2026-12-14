@@ -29,6 +29,9 @@ final class DownloadTracking {
     private let diagnosticURL: URL?
     private var requestedAt: TimeInterval = 0
     private var startedAt: TimeInterval?
+    private var useChapterFractions = false
+    private var progressAdvances = 0
+    private var lastAdvance: TimeInterval?
     private var latest: Snapshot?
     private var attempted: UUID?
     private var running: DownloadTrackingTask?
@@ -75,6 +78,9 @@ final class DownloadTracking {
         latest = snapshot
         requestedAt = ProcessInfo.processInfo.systemUptime
         startedAt = nil
+        useChapterFractions = false
+        progressAdvances = 0
+        lastAdvance = nil
         record(.requested)
         // .fail asks the scheduler to reject a request it cannot run immediately.
         // Its launch callback can still arrive later, especially across locking.
@@ -126,13 +132,17 @@ final class DownloadTracking {
     private func record(_ event: Event) {
         guard let diagnosticURL, let latest else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let values: [String: Any] = [
+        var values: [String: Any] = [
             "event": event.rawValue, "elapsed": now - requestedAt,
             "trackingSeconds": startedAt.map { now - $0 } ?? 0,
             "background": UIApplication.shared.applicationState != .active,
+            "total": latest.total, "measuredChapters": latest.measuredChapters,
             "transferred": latest.transferred, "failed": latest.failed,
+            "progressAdvances": progressAdvances,
             "receivedBytes": latest.receivedBytes, "knownLength": latest.expectedBytes != nil
         ]
+        if let running { values["fractionCompleted"] = running.progress.fractionCompleted }
+        if let lastAdvance { values["secondsSinceAdvance"] = now - lastAdvance }
         try? JSONSerialization.data(withJSONObject: values).write(
             to: diagnosticURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
@@ -155,14 +165,25 @@ final class DownloadTracking {
     }
 
     private func report(_ snapshot: Snapshot, to task: DownloadTrackingTask) {
-        // Streamed packages often lack a total length. Use real chapter counts
-        // in that case and keep received bytes visible in the subtitle.
-        if let total = snapshot.expectedBytes, total > 0 {
+        let previous = task.progress.fractionCompleted
+        // Once a mixed batch starts measuring in chapters, keep that scale.
+        // Switching to bytes when a large final request starts can move progress backwards.
+        if snapshot.expectedBytes == nil && snapshot.partialUnits > 0 {
+            useChapterFractions = true
+        }
+        if useChapterFractions {
+            task.progress.totalUnitCount = Int64(snapshot.total) * Snapshot.unitsPerChapter
+            task.progress.completedUnitCount = Int64(snapshot.transferred) * Snapshot.unitsPerChapter + snapshot.partialUnits
+        } else if let total = snapshot.expectedBytes, total > 0 {
             task.progress.totalUnitCount = total
             task.progress.completedUnitCount = min(snapshot.receivedBytes, total)
         } else {
             task.progress.totalUnitCount = Int64(snapshot.total)
             task.progress.completedUnitCount = Int64(snapshot.transferred)
+        }
+        if diagnosticURL != nil && task.progress.fractionCompleted > previous {
+            progressAdvances += 1
+            lastAdvance = ProcessInfo.processInfo.systemUptime
         }
         task.updateTitle(Self.title, subtitle: Self.subtitle(snapshot))
     }

@@ -98,11 +98,11 @@ The reader checks up to 128 transfers per local status request on wrappers adver
 
 Several chapters can transfer at once, so received bytes can increase before the first chapter finishes. If **Offline** shows **Checking progress**, iOS may still be transferring files. Leave the batch in place and bring the app to the foreground to import completed chapters. For a batch already accepted by iOS, the reader continues checking the same transfers and falls back to individual status checks if a batch check fails.
 
-Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. The bar uses bytes when all file sizes are available and completed chapters otherwise.
+Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. Only a fully transferred chapter counts toward the completed chapter total.
 
 On iOS 26 and later, a new download started in the foreground can show **Tracking downloads**. This uses Apple's [continued processing](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados) to check the background session about every five seconds while the reader is in the background. The system controls how often the display changes. Stopping tracking on the Lock Screen or having iOS end the task leaves the downloads running. Use the controls on **Offline** to manage the downloads themselves.
 
-For CBZ and ZIP chapters, the server uses the archive directory to send the exact transfer size in `Content-Length`. This lets iOS show byte progress before a chapter finishes once it has the sizes for the whole batch. If a server or proxy omits a length, or a chapter format needs to be rendered on demand, the bar uses completed chapters instead.
+For CBZ and ZIP chapters, the server uses the archive directory to send the exact transfer size in `Content-Length`. **Tracking downloads** uses the byte total when all sizes are available. If some chapters are still waiting for a size when others start transferring, the bar gives every chapter equal weight and counts the measured fraction of each one. It keeps that scale for the rest of the batch. A chapter without a known size contributes to the bar only when it finishes.
 
 On earlier iOS versions or when iOS declines the request, **Uchiyomi downloads** shows updates as iOS delivers them. After 90 seconds without new progress, the activity shows the time of the last update. Open Uchiyomi to refresh the counts and import transferred chapters into the offline library.
 

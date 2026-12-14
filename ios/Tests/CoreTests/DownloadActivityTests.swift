@@ -35,6 +35,35 @@ struct DownloadActivityTests {
         #expect(batch.snapshot.finished)
     }
 
+    @Test func mixedProgressSurvivesRestorationAndOnlyReadyChaptersGetFullCredit() throws {
+        var batch = DownloadActivityProgress()
+        var first = job(), second = job()
+        let third = job()
+        for item in [first, second, third] { batch.record(item) }
+        let unit = DownloadActivityProgress.Snapshot.unitsPerChapter
+        batch.progress(first.attempt, received: 5, expected: 20)
+        batch.progress(second.attempt, received: 600, expected: 800)
+        batch.progress(third.attempt, received: 4_000, expected: -1)
+        #expect(batch.snapshot.measuredChapters == 2)
+        #expect(batch.snapshot.partialUnits == unit)
+        #expect(batch.snapshot.transferred == 0)
+        #expect(batch.snapshot.expectedBytes == nil)
+        var restored = try JSONDecoder().decode(DownloadActivityProgress.self, from: JSONEncoder().encode(batch))
+        restored.reconcile([first, second, third])
+        #expect(restored.snapshot == batch.snapshot)
+        restored.progress(first.attempt, received: 20, expected: 20)
+        #expect(restored.snapshot.partialUnits == unit - 1 + 3 * unit / 4)
+        first.state = .ready
+        first.bytes = 20
+        restored.record(first)
+        #expect(restored.snapshot.transferred == 1)
+        #expect(restored.snapshot.partialUnits == 3 * unit / 4)
+        second.state = .failed
+        restored.record(second)
+        #expect(restored.snapshot.partialUnits == 0)
+        #expect(restored.snapshot.failed == 1)
+    }
+
     @Test func daemonSamplesKeepKnownProgressAndIgnoreUnchangedCounters() {
         var batch = DownloadActivityProgress()
         let first = job()
