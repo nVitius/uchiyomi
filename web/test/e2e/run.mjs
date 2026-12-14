@@ -518,6 +518,25 @@ try {
       await page.keyboard.press('Space');
       await waitForDisclosure(true);
       ok('saved series starts collapsed, stays open as chapters arrive, and reopens with the keyboard after closing');
+      phase = 'selecting chapters without shifting the list';
+      const layout = () => page.$eval(card, series => [series, series.querySelector('li')].flatMap(el => {
+        const box = el.getBoundingClientRect();
+        return [Math.round(box.top + scrollY), box.height];
+      }));
+      const beforeSelect = await layout();
+      const select = await page.waitForSelector('[data-offline-select]');
+      await tapVisible(select);
+      await page.waitForSelector('[data-selection-toolbar]', { visible: true });
+      await waitForDisclosure(true);
+      const duringSelect = await layout();
+      await tapVisible(await page.waitForSelector(card + ' li label'));
+      await page.waitForSelector(card + ' li input:checked');
+      await tapVisible(select);
+      await page.waitForSelector('[data-selection-toolbar]', { hidden: true });
+      await waitForDisclosure(true);
+      if (duringSelect.some((n, i) => n !== beforeSelect[i])) bad('selecting chapters moved the saved series or chapter rows');
+      else ok('Select keeps the expanded chapter list in place and Done exits selection');
+
       saved = await page.evaluate(() =>
         [...document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]')].map(a => a.getAttribute('href')));
       ok('saved chapters appeared on the open Offline page as the queue finished');

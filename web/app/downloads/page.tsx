@@ -1,7 +1,8 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { getCurrentUser } from '@/lib/api';
+import { useLayer, useLayers } from '@/lib/layers';
 import { controlOfflineJob, dismissOfflineJob, retryOfflineJob, useOfflineJobs } from '@/lib/offlineJobs';
 import { OfflineJobProgress } from '@/components/OfflineJobProgress';
 import { chapterOrderAsc } from '@/lib/chapterOrder';
@@ -17,7 +18,7 @@ import { bytes } from '@/lib/format';
 import { useToast } from '@/components/Toast';
 import { EmptyState } from '@/components/EmptyState';
 import { ART } from '@/lib/art';
-import { IcTrash, IcPlay, IcWifiOff, IcRefresh, IcChevronRight } from '@/components/icons';
+import { IcCheck, IcTrash, IcPlay, IcWifiOff, IcRefresh, IcChevronRight } from '@/components/icons';
 import { t as tr } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { isDesktop, serverReachableHint } from '@/lib/desktop';
@@ -33,6 +34,26 @@ function savedSize(chapters: OfflineChapter[]): number | null {
   return chapters.reduce((total, chapter) => total + chapter.totalBytes, 0);
 }
 
+// Match the series page's toolbar clearance, including when translated buttons wrap.
+function SelectionRoom() {
+  const { toolbarHeight } = useLayers();
+  return <div aria-hidden style={{ height: `calc(${toolbarHeight}px + env(safe-area-inset-bottom) + 1rem)` }} />;
+}
+
+function SelectionCheck({ checked, partial = false, label, onChange, row = false }: {
+  checked: boolean; partial?: boolean; label: string; onChange: () => void; row?: boolean;
+}) {
+  return (
+    <label className={`grid size-11 shrink-0 cursor-pointer place-items-center ${row ? 'after:absolute after:inset-0' : ''}`}>
+      <input type="checkbox" className="peer sr-only" aria-label={label} checked={checked}
+        ref={input => { if (input) input.indeterminate = partial; }} onChange={onChange} />
+      <span aria-hidden className="grid size-6 place-items-center rounded-full border border-ink-500 text-black peer-checked:border-accent peer-checked:bg-accent peer-indeterminate:border-accent peer-indeterminate:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-ink-900">
+        {partial ? <span className="h-0.5 w-3 rounded bg-current" /> : checked && <IcCheck width={15} height={15} />}
+      </span>
+    </label>
+  );
+}
+
 export default function DownloadsPage() {
   const { user, status } = useAuth();
   return <DeviceDownloads key={user?.id} user={user} status={status} />;
@@ -44,10 +65,13 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
   const [loaded, setLoaded] = useState(false);
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(() => new Set());
   const [sort, setSort] = useState<OfflineSort>('recent');
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const selecting = picking && items.length > 0;
+  useLayer('toolbar', selecting, { ref: toolbarRef });
   const [asking, setAsking] = useState<{ copies: OfflineChapter[]; title?: string } | null>(null);
   const [removing, setRemoving] = useState(false);
   const toast = useToast();
@@ -70,6 +94,10 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
     const showChapters = (chapters: OfflineChapter[]) => {
       if (!isCurrent()) return;
       setItems(chapters);
+      if (!chapters.length) {
+        setPicking(false);
+        setPicked(new Set());
+      }
       setLoaded(true);
     };
     void listDownloadsWithSizes(ownerId, showChapters, controller.signal).then(showChapters);
@@ -202,36 +230,21 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
       )}
 
       {items.length > 0 && (
-        <div className="space-y-2 px-5 pt-4 lg:px-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex min-w-0 items-center gap-2 text-xs text-fog-400">
-              <span className="shrink-0">{tr('Sort by')}</span>
-              <select value={sort} onChange={e => setSort(e.target.value as OfflineSort)}
-                className="field w-auto min-w-0 max-w-44 cursor-pointer py-2 text-xs [color-scheme:dark]">
-                <option value="recent">{tr('Recently saved')}</option>
-                <option value="size">{tr('Largest first')}</option>
-                <option value="title">{tr('Title')}</option>
-              </select>
-            </label>
-            <button type="button" aria-pressed={picking} className="btn-key"
-              onClick={() => { setPicking(!picking); setPicked(new Set()); }}>
-              {picking ? tr('Done') : tr('Manage')}
-            </button>
-          </div>
-          {picking && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button className="btn-key" onClick={() => togglePicked(items)}>
-                {selected.length === items.length ? tr('Deselect all') : tr('Select all')}
-              </button>
-              {finished.length > 0 && <button className="btn-key" onClick={() => setPicked(new Set(finished.map(c => c.bookId)))}>
-                {tr('Select finished')}
-              </button>}
-              <button className="btn-key btn-key-danger ms-auto" disabled={!selected.length}
-                onClick={() => setAsking({ copies: selected })}>
-                <IcTrash width={14} height={14} /> {tr('Delete ({n})', { n: selected.length })}
-              </button>
-            </div>
-          )}
+        <div className="flex items-center justify-between gap-2 px-5 pt-4 lg:px-0">
+          <label className="flex min-w-0 items-center gap-2 text-xs text-fog-400">
+            <span className="shrink-0">{tr('Sort by')}</span>
+            <select value={sort} onChange={e => setSort(e.target.value as OfflineSort)}
+              className="field w-auto min-w-0 max-w-44 cursor-pointer py-2 text-xs [color-scheme:dark]">
+              <option value="recent">{tr('Recently saved')}</option>
+              <option value="size">{tr('Largest first')}</option>
+              <option value="title">{tr('Title')}</option>
+            </select>
+          </label>
+          <button type="button" aria-pressed={selecting} data-offline-select
+            className={`btn-key h-9 min-w-18 ${selecting ? 'btn-key-accent' : ''}`}
+            onClick={() => { setPicking(!selecting); setPicked(new Set()); }}>
+            {selecting ? tr('Done') : tr('Select')}
+          </button>
         </div>
       )}
 
@@ -247,14 +260,15 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           {groups.map(({ id: seriesId, title, chapters, size: seriesBytes }) => {
             const reading = offlineContinue(chapters);
             const expanded = expandedSeries.has(seriesId);
+            const pickedCount = selecting ? chapters.filter(c => picked.has(c.bookId)).length : 0;
             const listId = `offline-chapters-${seriesId}`;
             return (
               <section key={seriesId} className="card overflow-hidden" data-offline-series={seriesId}>
-                <div className="flex items-center gap-2 p-2">
+                <div className="flex items-center gap-1 p-2 sm:gap-2">
                   <h2 className="min-w-0 flex-1">
                     <button type="button" onClick={() => toggleSeries(seriesId)} aria-expanded={expanded} aria-controls={listId}
                       aria-label={title} aria-describedby={`${listId}-summary`}
-                      className="flex w-full items-center gap-3 rounded-lg p-1 text-start transition-colors hover:bg-white/[0.04]">
+                      className="flex w-full items-center gap-2 rounded-lg p-1 text-start transition-colors hover:bg-white/[0.04] sm:gap-3">
                       <OfflineCover key={String(coverOnline)} seriesId={seriesId} bookId={chapters[0].bookId} online={coverOnline} />
                       <span className="min-w-0 flex-1">
                         <span className="line-clamp-2 font-display text-base font-semibold leading-tight text-fog-100">{title}</span>
@@ -266,22 +280,21 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
                       <IcChevronRight aria-hidden width={16} height={16} className={`shrink-0 text-fog-400 ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
                     </button>
                   </h2>
-                  {picking ? (
-                    <label className="grid size-11 shrink-0 cursor-pointer place-items-center">
-                      <input type="checkbox" className="size-5 accent-accent" aria-label={tr('Select {title}', { title })}
-                        checked={chapters.every(c => picked.has(c.bookId))}
-                        ref={input => { if (input) input.indeterminate = !input.checked && chapters.some(c => picked.has(c.bookId)); }}
-                        onChange={() => togglePicked(chapters)} />
-                    </label>
-                  ) : <button onClick={() => setAsking({ copies: chapters, title })}
-                    className="btn-key btn-key-danger w-8 shrink-0 px-0" aria-label={tr('Delete all of {title}', { title })} title={tr('Delete all of {title}', { title })}>
-                    <IcTrash width={14} height={14} />
-                  </button>}
+                  {selecting ? (
+                    <SelectionCheck label={tr('Select {title}', { title })}
+                      checked={pickedCount === chapters.length} partial={pickedCount > 0 && pickedCount < chapters.length}
+                      onChange={() => togglePicked(chapters)} />
+                  ) : (
+                    <button onClick={() => setAsking({ copies: chapters, title })}
+                      className="btn-key btn-key-danger size-11 px-0" aria-label={tr('Delete all of {title}', { title })} title={tr('Delete all of {title}', { title })}>
+                      <IcTrash width={15} height={15} />
+                    </button>
+                  )}
                 </div>
-                {!picking && reading && (
-                  <Link href={readerHref(reading.bookId)} data-offline-continue
+                {reading && (
+                  <Link href={readerHref(reading.bookId)} data-offline-continue inert={selecting}
                     aria-label={[title, reading.label, reading.caption].filter(Boolean).join(' · ')}
-                    className="mx-3 mb-3 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent hover:bg-accent/20">
+                    className="mx-3 mb-3 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent hover:bg-accent/20 inert:opacity-60">
                     <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
                       <IcPlay aria-hidden width={14} height={14} className="shrink-0" />
                       <span className="truncate">{reading.label}</span>
@@ -293,8 +306,9 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
                   {orderOfflineChapters(chapters, ascending).map((c) => {
                     const progress = offlineProgress(c);
                     return (
-                      <li key={c.bookId} className="flex items-center gap-2 px-2 py-1.5">
-                        <Link href={readerHref(c.bookId)} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-white/[0.04]">
+                      <li key={c.bookId} className="relative flex items-center gap-2 px-2 py-1.5">
+                        <Link href={readerHref(c.bookId)} inert={selecting}
+                          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-white/[0.04]">
                           <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent"><IcPlay width={14} height={14} /></span>
                           <span className="min-w-0">
                             <span className="block truncate text-sm text-fog-100">{c.title}</span>
@@ -305,14 +319,15 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
                             </span>
                           </span>
                         </Link>
-                        {picking ? (
-                          <label className="grid size-11 shrink-0 cursor-pointer place-items-center">
-                            <input type="checkbox" className="size-5 accent-accent" aria-label={tr('Select {title}', { title: c.title })}
-                              checked={picked.has(c.bookId)} onChange={() => togglePicked([c])} />
-                          </label>
-                        ) : <button onClick={() => setAsking({ copies: [c] })} className="btn-key w-8 shrink-0 px-0" aria-label={tr('Delete')} title={tr('Delete')}>
-                          <IcTrash width={14} height={14} />
-                        </button>}
+                        {selecting ? (
+                          <SelectionCheck row checked={picked.has(c.bookId)} label={tr('Select {title}', { title: c.title })}
+                            onChange={() => togglePicked([c])} />
+                        ) : (
+                          <button onClick={() => setAsking({ copies: [c] })} className="btn-key size-11 px-0"
+                            aria-label={tr('Delete')} title={tr('Delete')}>
+                            <IcTrash width={15} height={15} />
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -322,6 +337,24 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           })}
         </div>
       )}
+
+      {selecting && <>
+        <SelectionRoom />
+        <div ref={toolbarRef} className="fixed inset-x-0 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-40 border-t border-ink-700 bg-ink-950/95 px-2 py-3 backdrop-blur-xl sm:px-4 lg:bottom-0 lg:start-[var(--rail-w)] lg:pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-selection-toolbar>
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-1.5 sm:gap-2">
+            <button className="btn-key h-9 px-2 sm:px-3" onClick={() => togglePicked(items)}>
+              {selected.length === items.length ? tr('Deselect all') : tr('Select all')}
+            </button>
+            {finished.length > 0 && <button className="btn-key h-9 px-2 sm:px-3" onClick={() => setPicked(new Set(finished.map(c => c.bookId)))}>
+              {tr('Select finished')}
+            </button>}
+            <button className="btn-key btn-key-danger ms-auto h-9 px-2 enabled:text-rose-300 sm:px-3" disabled={!selected.length}
+              onClick={() => setAsking({ copies: selected })}>
+              <IcTrash width={14} height={14} className="hidden sm:block" /> {tr('Delete ({n})', { n: selected.length })}
+            </button>
+          </div>
+        </div>
+      </>}
 
       {asking && (
         <ConfirmDialog

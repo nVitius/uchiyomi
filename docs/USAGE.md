@@ -4140,8 +4140,9 @@ Saved chapters stay readable. A paused chapter may restart its transfer on resum
 stay paused through a restart or favorites sync. A future sync may save an unread favorite again
 after you cancel the batch or delete its copies.
 
-Sort saved series by the latest save, size or title. Tap **Manage** to select series, individual
-chapters or all finished chapters and review the count before deleting copies from this device.
+Sort saved series by the latest save, size or title. Tap **Select** to choose whole series or
+individual chapters. The action bar lets you select all chapters or just finished ones and review
+the count before deleting copies from this device. Tap **Done** to return to reading.
 
 Under **Profile → Settings → This device → Remove finished chapters**, choose **After reading**,
 **After 24 hours** or **After 7 days** to clear copies automatically. The default is **Never**.
