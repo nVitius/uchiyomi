@@ -74,8 +74,8 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Tap **Offline** on a series, choose chapters and confirm the save. Tap it again to see progress. Keep the app open while it queues your chapters. When the Offline page shows **Downloading in the background**, iOS can continue that batch while you lock the phone or switch apps. On return, **Preparing for offline reading…** means Uchiyomi is saving transferred chapters in the reader, even without a connection. Foreground downloads show **Downloading now** and need the app to stay open.
-   If a transfer stops, open **Offline** and choose **Retry remaining**. Swiping the app away can cancel outstanding iOS transfers.
+3. Tap **Offline** on a series, choose chapters and confirm the save. Tap it again to see how many chapters are saved, the download size and the current speed. Keep the app open while it queues your chapters. If the server supports background downloads, iOS can continue transferring queued chapters when you lock the phone or switch apps. Reopen Uchiyomi to finish saving them for offline reading. For foreground downloads, leave the app open until all chapters are saved.
+   If a download fails, open **Offline** and choose **Retry remaining**. Swiping the app away can cancel outstanding iOS transfers.
 4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
 
 Safari/PWA downloads live in separate storage. An expired offline identity or sign-out requires online sign-in again. Removing the app or its website data can remove local downloads; the server remains the durable library copy.
@@ -96,7 +96,7 @@ On a full launch or server selection, the app checks the manifest. Changed asset
 
 The reader checks up to 128 transfers per local status request on wrappers advertising `__UCHIYOMI_BATCH_TRANSFER_STATUS__`. Each request is scoped to the current server and account. Older wrappers still support individual checks. Each chapter retains its own transfer, retry handle and server grant.
 
-Several chapters can transfer at once, so received bytes can increase before the first chapter finishes. If **Offline** shows **Checking progress**, iOS may still be transferring files. Leave the batch in place and bring the app to the foreground to import completed chapters. For a batch already accepted by iOS, the reader continues checking the same transfers and falls back to individual status checks if a batch check fails.
+Several chapters can transfer at once, so received bytes can increase before the first chapter finishes. When you return to **Offline**, the counters may take a moment to catch up. Leave the app open to finish saving completed chapters. For a batch already accepted by iOS, the reader continues checking the same transfers and falls back to individual status checks if a batch check fails.
 
 Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. Only a fully transferred chapter counts toward the completed chapter total.
 

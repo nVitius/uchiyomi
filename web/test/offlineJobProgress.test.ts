@@ -27,23 +27,34 @@ function render(details: Partial<OfflineJob> = {}) {
   return { html, stats, bars };
 }
 
-test('queued chapters show batch progress before the first byte or speed measurement', () => {
+test('queued chapters show the saved count before the first byte or speed measurement', () => {
   const { html, stats, bars } = render();
   assert.equal(bars.length, 1);
-  assert.match(html, /role="status">Queued</);
+  assert.match(html, /role="status">0 of 4 chapters saved\.<\/p>/);
   assert.deepEqual(stats, { Downloaded: '0 B', 'Download speed': 'Not available' });
 });
 
-test('background status requires a confirmed handoff of every remaining chapter', () => {
-  assert.match(render({ submitted: 2 }).html, /role="status">Queuing downloads… 2\/4</);
-  assert.match(render({ state: 'transferring', submitted: 2 }).html, /role="status">Downloading now</);
-  assert.match(render({ state: 'transferring', submitted: 2, saved: 2 }).html, /role="status">Downloading in the background</);
-  assert.match(render({ state: 'saving' }).html, /role="status">Downloading now</);
-  assert.match(render({ state: 'reconnecting', submitted: 2 }).html, /Reconnecting to the downloader/);
-  const waiting = render({ state: 'reconnecting', saved: 2, submitted: 2, received: 4096 });
-  assert.match(waiting.html, /Downloads may still be running in the background/);
-  assert.equal(waiting.stats.Downloaded, '4.0 KB');
-  assert.doesNotMatch(waiting.html, /Retry remaining|Dismiss/);
+test('routine transitions keep the saved count directly under the title', () => {
+  for (const state of ['queued', 'transferring', 'saving', 'preparing', 'reconnecting'] as const) {
+    const { html } = render({ state, saved: 2 });
+    assert.match(html, /Test Series<\/h3><p[^>]*role="status">2 of 4 chapters saved\.<\/p>/);
+    assert.doesNotMatch(html, /downloader|background|checking progress|retry remaining|dismiss/i);
+  }
+});
+
+test('a temporary interruption keeps the same progress bars and download size', () => {
+  const progress = { saved: 2, received: 4096, totalBytes: 8192 };
+  const active = render({ ...progress, state: 'transferring' });
+  const waiting = render({ ...progress, state: 'reconnecting' });
+  assert.equal(waiting.stats.Downloaded, '4.0 KB of 8.0 KB');
+  assert.deepEqual(waiting.bars, active.bars);
+});
+
+test('a device failure offers recovery without naming the downloader', () => {
+  const { html } = render({ state: 'failed', error: 'device', saved: 2 });
+  assert.doesNotMatch(html, /downloader|reconnect/i);
+  assert.match(html, /The download could not be completed\./);
+  assert.match(html, />Retry remaining<\/button>/);
 });
 
 test('batch bytes and speed stay separate when the total size is unknown or becomes known', () => {
@@ -61,9 +72,8 @@ test('batch bytes and speed stay separate when the total size is unknown or beco
 });
 
 test('page counts apply only to the current chapter and do not replace the batch counters', () => {
-  for (const [state, label] of [['saving', 'Downloading now'], ['preparing', 'Preparing for offline reading…']] as const) {
-    const { html, stats, bars } = render({ state, bookIds: ['only'], pagesDone: 5, pagesTotal: 12, received: 512 });
-    assert.ok(html.includes(`role="status">${label}</p>`));
+  for (const state of ['saving', 'preparing'] as const) {
+    const { stats, bars } = render({ state, bookIds: ['only'], pagesDone: 5, pagesTotal: 12, received: 512 });
     assert.equal(bars.length, 2);
     assert.match(bars[0], /aria-valuetext="0 of 1 chapter saved\."/);
     assert.match(bars[1], /aria-label="Current chapter" aria-valuetext="5\/12 pages"/);
@@ -81,18 +91,28 @@ test('failed batches retain saved progress, downloaded bytes, and recovery actio
   assert.match(html, /<button[^>]*>Dismiss<\/button>/);
 });
 
-test('active, paused and transitioning jobs expose only controls that can run', () => {
-  for (const state of ['queued', 'saving', 'transferring', 'reconnecting'] as const) {
-    const { html } = render({ state });
-    assert.match(html, />Pause<\/button>/);
+test('pause, resume and cancel stay in place while the request settles', () => {
+  const progress = { saved: 2, received: 4096, totalBytes: 8192 };
+  const active = render({ ...progress, state: 'transferring' });
+  for (const state of ['queued', 'saving', 'transferring', 'reconnecting', 'paused'] as const) {
+    const { html, stats } = render({ ...progress, state });
+    assert.match(html, state === 'paused' ? />Resume<\/button>/ : />Pause<\/button>/);
     assert.match(html, />Cancel download<\/button>/);
-    assert.doesNotMatch(html, />Resume<\/button>/);
+    assert.doesNotMatch(html, /<button[^>]* disabled=""/);
+    if (state === 'paused') assert.equal(stats['Download speed'], 'Paused');
   }
-  const paused = render({ state: 'paused' }).html;
-  assert.match(paused, />Resume<\/button>/);
-  assert.match(paused, />Cancel download<\/button>/);
-  assert.doesNotMatch(paused, />Pause<\/button>/);
-  for (const state of ['pausing', 'cancelling'] as const) {
-    assert.doesNotMatch(render({ state }).html, /<button/);
+  for (const [state, label] of [['pausing', 'Pausing…'], ['cancelling', 'Cancelling…']] as const) {
+    const { html, stats, bars } = render({ ...progress, state });
+    assert.match(html, /<button[^>]* disabled=""[^>]*>Pause<\/button>/);
+    assert.match(html, /<button[^>]* disabled=""[^>]*>Cancel download<\/button>/);
+    assert.equal(stats['Download speed'], label);
+    assert.deepEqual(bars, active.bars);
   }
+});
+
+test('pause shows only retained bytes when the unfinished chapter is discarded', () => {
+  const { stats, bars, html } = render({ state: 'paused', saved: 2, received: 2048 });
+  assert.equal(bars.length, 1);
+  assert.deepEqual(stats, { Downloaded: '2.0 KB', 'Download speed': 'Paused' });
+  assert.match(html, />Resume<\/button>/);
 });
