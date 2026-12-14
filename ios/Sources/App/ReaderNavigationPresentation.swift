@@ -78,7 +78,8 @@ struct ReaderNavigationPresentation: Equatable, Codable {
         guard required.isSubset(of: Set(items.map(\.id))), items.contains(where: { $0.id.rawValue == selected.rawValue }),
               (items + secondary).allSatisfy({ appearance.icons[$0.id.rawValue] != nil }), appearance.icons["more"] != nil else { return false }
         if auth == .offline {
-            return items.allSatisfy { $0.enabled == ($0.id == .offline) } && secondary.allSatisfy { !$0.enabled }
+            // Older frontends only enable Offline. Home is allowed once the frontend can render it locally.
+            return items.allSatisfy { $0.id == .home || $0.enabled == ($0.id == .offline) } && secondary.allSatisfy { !$0.enabled }
         }
         return true
     }

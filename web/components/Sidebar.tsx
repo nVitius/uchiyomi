@@ -108,8 +108,7 @@ export function Sidebar({ nativeCompact = false }: { nativeCompact?: boolean }) 
 
   const link = (i: Item, extra?: { badge?: ReactNode; icon?: ReactNode; name?: string; mark?: string; sub?: { text: string; href: string } }) => {
     const active = i.match(path);
-    // Offline only Offline leads anywhere; the rest stay in view, inert (as the phone's bar does).
-    const dead = offline && i.href !== '/downloads';
+    const dead = offline && i.href !== '/' && i.href !== '/downloads';
     return (
       <div key={i.href}>
         <Link href={i.href} data-nav={i.href === '/' ? 'home' : i.href.slice(1)}

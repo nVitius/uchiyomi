@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth';
 import { PALETTE_EVENT } from '@/lib/palette';
 import { runSmartOffline } from '@/lib/offlineSync';
 import { HostNavigation } from './HostNavigation';
+import { navigationTransport } from '@/lib/hostNavigation/ios';
 import { useHostNavigationActive } from '@/lib/hostNavigation/chrome';
 import { BottomNav } from './BottomNav';
 import { TopNav } from './TopNav';
@@ -39,15 +40,7 @@ function Splash() {
   );
 }
 
-/**
- * What an offline launch shows for the beat between arriving at `/` and landing on the downloads.
- *
- * NOT `children`: `start_url` is `/`, and the home page fires several queries at a dead network the moment
- * it mounts. The browser test harness fails a run on any console error, so rendering it here would either
- * redden every offline run or force the harness to be loosened -- which is how offline assertions go
- * vacuous. The plain link is the fallback for the case where the client-side hop does not happen: it is a
- * real document navigation, which the service worker can answer from its precached shell.
- */
+// Keep server-only pages unmounted while an unavailable deep link returns to Home.
 function OfflineLanding() {
   return (
     <div className="flex min-h-screen-d flex-col items-center justify-center gap-4">
@@ -62,8 +55,12 @@ function OfflineLanding() {
  * offline, the app cannot re-check who you are, so it says who it BELIEVES you are and lets you disagree.
  */
 function OfflineBanner({ name }: { name: string }) {
+  // Older native rails only enable Offline. Offer a way back on those hosts.
+  const path = usePathname();
+  const homeLink = useHostNavigationActive() && path !== '/' && !navigationTransport()?.offlineHome;
   return (
     <div className="flex items-center justify-center gap-2 bg-ink-800 px-4 py-1.5 text-[11px] text-fog-300 lg:ps-[calc(var(--rail-w)+1rem)]">
+      {homeLink && <a href="/" className="text-accent underline">{tr('Home')}</a>}
       <IcWifiOff width={12} height={12} />
       <span>{tr('Offline — showing {name}’s downloads', { name })}</span>
     </div>
@@ -94,17 +91,9 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
     if (status !== 'loading') acknowledgeNativeAppControls(status === 'authed' || status === 'anon' || path.startsWith('/reader'));
   }, [status, path]);
 
-  /**
-   * An offline launch arrives at `/` -- the manifest's `start_url` -- which is a home screen assembled
-   * entirely from the server. Send it to the one screen that is built from IndexedDB instead.
-   *
-   * The trailing slash matters: the export is written with `trailingSlash: true`, and `/downloads` ->
-   * `/downloads/` is a redirect the server issues. Offline there is no server to issue it.
-   */
   useEffect(() => {
-    if (status !== 'offline') return;
-    if (path.startsWith('/downloads') || path.startsWith('/reader')) return;
-    router.replace('/downloads/');
+    if (status !== 'offline' || path === '/' || path.startsWith('/downloads') || path.startsWith('/reader')) return;
+    router.replace('/');
   }, [status, path, router]);
   // THE poller for what the server is fetching (lib/useServerDownloads.ts): the Library ring, Library ->
   // Downloads, the series band and Discover all read what this one asks, at the pace its answer sets. Here,
@@ -157,8 +146,7 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   const immersive = path.startsWith('/reader');
   if (immersive) return <>{children}</>;
 
-  // Offline, only the downloads are real. Everything else is built from the server.
-  if (status === 'offline' && !path.startsWith('/downloads')) return <OfflineLanding />;
+  if (status === 'offline' && path !== '/' && !path.startsWith('/downloads')) return <OfflineLanding />;
 
   return (
     <>
