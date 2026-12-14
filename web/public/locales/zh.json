@@ -2,7 +2,7 @@
   "_meta": {
     "language": "zh",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4884
+    "strings": 4882
   },
   "1 check found something": "1 项检查发现问题",
   "1 member": "1 位成员",
@@ -1551,7 +1551,6 @@
   "Tidying chapter names": "正在整理章节名称",
   "Upgrading to preferred groups": "正在升级为首选汉化组的版本",
   "Waiting for {source}": "等待 {source}",
-  "What the server fetches is under Library → Downloads.": "服务器获取的内容在 书库 → 下载 中。",
   "what the server is fetching": "服务器正在获取的内容",
   "Library refreshed": "书库已刷新",
   "Refresh started": "已开始刷新",
@@ -2583,7 +2582,6 @@
   "Syncing…": "正在同步…",
   "Sync now": "立即同步",
   "offline": "离线",
-  "Up to {size} more within this site’s estimated storage limit": "在此网站的预计存储限额内，最多还可存储 {size}",
   "Delete all of {title}": "删除 {title} 的全部内容",
   "1 page": "1 页",
   "This PC": "此电脑",

@@ -1,7 +1,7 @@
 ## 1. Saved storage
 
 - [x] 1.1 Measure downloaded blobs, repair earlier records and preserve concurrent changes.
-- [x] 1.2 Show per-chapter and aggregate sizes with a localized site storage estimate.
+- [x] 1.2 Show the saved chapter count and measured sizes. Remove the site quota and server downloads link from Offline.
 
 ## 2. Reading
 
