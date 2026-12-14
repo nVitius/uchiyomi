@@ -1,7 +1,7 @@
 ## 1. Select chapters
 
 - [x] 1.1 Share Continue ordering, validate ranges and exclude existing copies.
-- [x] 1.2 Add the localized picker, preview, manual handoff and device preference.
+- [x] 1.2 Add the localized picker, preview, read-only totals, searchable checklist and device preference.
 - [x] 1.3 Keep the existing individual chapter action and direct access to active jobs.
 
 ## 2. Save and recover

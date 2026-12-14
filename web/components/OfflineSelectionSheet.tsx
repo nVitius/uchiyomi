@@ -1,32 +1,97 @@
 'use client';
 
-import { useState } from 'react';
-import type { ContinueChoice } from '@/lib/continueLabel';
-import { chapterLabel } from '@/lib/format';
+import { useMemo, useRef, useState } from 'react';
+import { inReadingOrder, type ContinueChoice } from '@/lib/continueLabel';
+import { selectedText } from '@/lib/counted';
+import { chapterLabel, chapterName } from '@/lib/format';
 import { t as tr } from '@/lib/i18n';
 import { chaptersToSave, rememberOfflineSelection, savedOfflineSelection, type OfflineRange } from '@/lib/offlineSelection';
 import type { Book } from '@/lib/types';
-import { IcChevronRight, IcDownload } from './icons';
+import { IcChevronLeft, IcChevronRight, IcDownload, IcSearch } from './icons';
 import { Sheet } from './ui';
 
-export function OfflineSelectionSheet({ title, books, reading, saved, queued, onSave, onManual, onClose }: {
-  title: string;
+interface ChapterListProps {
   books: readonly Book[];
-  reading: ContinueChoice;
+  ascending: boolean;
   saved: ReadonlySet<string>;
   queued: ReadonlySet<string>;
+}
+
+function ChapterChecklist({ books, ascending, saved, queued, picked, onToggle }: ChapterListProps & {
+  picked: ReadonlySet<string>;
+  onToggle: (id: string) => void;
+}) {
+  const [filter, setFilter] = useState('');
+  const list = useRef<HTMLDivElement>(null);
+  const chapters = useMemo(() => {
+    const ordered = inReadingOrder(books);
+    return ascending ? ordered : ordered.reverse();
+  }, [books, ascending]);
+  const term = filter.trim().toLocaleLowerCase();
+  const visible = term ? chapters.filter(book =>
+    `${chapterLabel(book)} ${chapterName(book)}`.toLocaleLowerCase().includes(term)) : chapters;
+
+  return (
+    <div className="flex h-full min-h-28 flex-col">
+      <label className="relative flex shrink-0 items-center gap-2 pb-2">
+        <IcSearch width={16} height={16} aria-hidden className="pointer-events-none absolute start-3 text-fog-400" />
+        <input type="search" aria-label={tr('Filter chapters')} placeholder={tr('Filter chapters')}
+          value={filter} className="field h-11 w-full ps-10 text-base" onChange={event => {
+            setFilter(event.target.value);
+            list.current?.scrollTo(0, 0);
+          }} />
+      </label>
+      <div ref={list} data-lenis-prevent className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {!visible.length && <p className="py-6 text-center text-sm text-fog-400">{tr('No matching chapters')}</p>}
+        {visible.map(book => {
+          const blocked = saved.has(book.id) ? tr('Saved') : queued.has(book.id) ? tr('Queued') : book.pruned ? tr('Not available') : null;
+          const checked = !blocked && picked.has(book.id);
+          const name = chapterName(book);
+          return (
+            <label key={book.id} className={`flex min-h-12 items-center gap-3 border-b border-ink-700/60 px-2 py-2 text-sm ${blocked
+              ? 'text-fog-400' : checked ? 'cursor-pointer bg-accent-soft text-accent' : 'cursor-pointer text-fog-100'}`}>
+              <input type="checkbox" data-offline-book={book.id} checked={checked} disabled={!!blocked}
+                onChange={() => onToggle(book.id)} className="size-5 shrink-0 accent-accent" />
+              <span className="min-w-0 flex-1">
+                <span className="font-medium">{chapterLabel(book)}</span>
+                {name && <span className="block truncate text-xs text-fog-300">{name}</span>}
+              </span>
+              {blocked && <span className="text-xs">{blocked}</span>}
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function OfflineSelectionSheet({ title, books, ascending, reading, saved, queued, onSave, onClose }: ChapterListProps & {
+  title: string;
+  reading: ContinueChoice;
   onSave: (bookIds: string[]) => Promise<boolean>;
-  onManual: () => void;
   onClose: () => void;
 }) {
   const [initial] = useState(savedOfflineSelection);
   const [range, setRange] = useState(initial.range);
   const [draft, setDraft] = useState(String(initial.count));
   const [saving, setSaving] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const switchButton = useRef<HTMLButtonElement>(null);
+  const switchView = () => {
+    setManual(!manual);
+    requestAnimationFrame(() => switchButton.current?.focus({ preventScroll: true }));
+  };
+  const toggle = (id: string) => setPicked(previous => {
+    const next = new Set(previous);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const limited = range === 'next' || range === 'first';
   const count = Number(draft);
   const valid = Number.isSafeInteger(count) && count > 0;
-  const todo = chaptersToSave(books, reading, saved, queued, { range, count });
+  const todo = chaptersToSave(books, reading, saved, queued, manual ? { range: 'manual', picked } : { range, count });
   const n = valid ? count : '…';
   const choices: [OfflineRange, string][] = [
     ['next', tr('Next {n}', { n })], ['first', tr('First {n}', { n })],
@@ -36,7 +101,7 @@ export function OfflineSelectionSheet({ title, books, reading, saved, queued, on
     if (saving || !todo.length) return;
     setSaving(true);
     if (await onSave(todo.map(book => book.id))) {
-      rememberOfflineSelection({ range, count });
+      if (!manual) rememberOfflineSelection({ range, count });
       onClose();
     } else {
       setSaving(false);
@@ -44,12 +109,16 @@ export function OfflineSelectionSheet({ title, books, reading, saved, queued, on
   };
 
   return (
-    <Sheet title={tr('Save offline')} overBottomNav subtitle={<span className="truncate">{title}</span>} onClose={onClose}
+    <Sheet expanded={manual} title={manual ? tr('Choose chapters') : tr('Save offline')} overBottomNav
+      subtitle={<span className="truncate">{title}</span>} onClose={onClose}
+      lead={manual && <button ref={switchButton} type="button" aria-label={tr('Back')} onClick={switchView} disabled={saving}
+        className="btn-key size-11 shrink-0"><IcChevronLeft width={18} height={18} aria-hidden className="rtl:rotate-180" /></button>}
       footer={
         <div className="pb-2" aria-live="polite">
-          <p className="mb-2 text-center text-xs text-fog-300" data-offline-preview>
-            {!valid ? tr('Enter a positive whole number') : todo.length
-              ? tr('Starting with {chapter}', { chapter: chapterLabel(todo[0]) }) : tr('Nothing to save in this selection')}
+          <p className="mb-2 truncate text-center text-xs text-fog-300" data-offline-preview>
+            {manual ? selectedText(todo.length)
+              : limited && !valid ? tr('Enter a positive whole number') : todo.length
+                ? tr('Starting with {chapter}', { chapter: chapterLabel(todo[0]) }) : tr('Nothing to save in this selection')}
           </p>
           <button type="button" data-offline-save-confirm disabled={!todo.length || saving} onClick={save}
             className="btn-key btn-key-primary h-auto min-h-11 w-full py-2 text-sm">
@@ -59,38 +128,40 @@ export function OfflineSelectionSheet({ title, books, reading, saved, queued, on
           </button>
         </div>
       }>
-      <fieldset disabled={saving} className="space-y-3 pb-3">
+      <fieldset disabled={saving} className={manual ? 'h-full min-w-0' : 'min-w-0 space-y-3 pb-3'}>
         <legend className="sr-only">{tr('Chapters')}</legend>
-        <div className="grid grid-cols-2 gap-2">
-          {choices.map(([value, label]) => (
-            <label key={value} className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border p-3 text-sm font-medium ${range === value
-              ? 'border-accent/50 bg-accent-soft text-accent' : 'border-ink-700 bg-ink-800/60 text-fog-200'}`}>
-              <input type="radio" name="offline-range" value={value} checked={range === value}
-                className="shrink-0 accent-accent" onChange={() => {
-                  setRange(value);
-                  if (!valid) setDraft(String(initial.count));
-                }} />
-              <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
-            </label>
-          ))}
-        </div>
-        {limited && (
+        {manual ? (
+          <ChapterChecklist books={books} ascending={ascending} saved={saved} queued={queued} picked={picked} onToggle={toggle} />
+        ) : <>
+          <div className="grid grid-cols-2 gap-2">
+            {choices.map(([value, label]) => (
+              <label key={value} className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border p-3 text-sm font-medium ${range === value
+                ? 'border-accent/50 bg-accent-soft text-accent' : 'border-ink-700 bg-ink-800/60 text-fog-200'}`}>
+                <input type="radio" name="offline-range" value={value} checked={range === value}
+                  className="shrink-0 accent-accent" onChange={() => {
+                    setRange(value);
+                    if (!valid) setDraft(String(initial.count));
+                  }} />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+              </label>
+            ))}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="offline-count" className="text-sm text-fog-200">{tr('Number of chapters')}</label>
             <div dir="ltr" className="flex items-center gap-1">
-              <button type="button" className="btn-key size-11 text-lg" aria-label={tr('Less')} disabled={!valid || count <= 1}
+              <button type="button" className="btn-key size-11 text-lg" aria-label={tr('Less')} disabled={!limited || !valid || count <= 1}
                 onClick={() => setDraft(String(count - 1))}>−</button>
-              <input id="offline-count" type="number" min="1" step="1" inputMode="numeric" value={draft}
-                onChange={event => setDraft(event.target.value)} aria-invalid={!valid}
-                className="field h-11 w-20 px-1 text-center tabular-nums" />
-              <button type="button" className="btn-key size-11 text-lg" aria-label={tr('More')} disabled={!valid || count >= books.length}
+              <input id="offline-count" type="number" min={limited ? 1 : 0} step="1" inputMode="numeric" disabled={!limited}
+                value={limited ? draft : todo.length} onChange={event => setDraft(event.target.value)} aria-invalid={limited && !valid}
+                className="field h-11 w-20 px-1 text-center tabular-nums disabled:text-fog-300" />
+              <button type="button" className="btn-key size-11 text-lg" aria-label={tr('More')} disabled={!limited || !valid || count >= books.length}
                 onClick={() => setDraft(String(count + 1))}>+</button>
             </div>
           </div>
-        )}
-        <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-start text-sm text-accent" onClick={onManual}>
-          {tr('Pick chapters one by one')}<IcChevronRight width={16} height={16} aria-hidden className="rtl:rotate-180" />
-        </button>
+          <button type="button" ref={switchButton} className="flex min-h-11 w-full items-center justify-between gap-2 text-start text-sm text-accent" onClick={switchView}>
+            {tr('Choose chapters')}<IcChevronRight width={16} height={16} aria-hidden className="rtl:rotate-180" />
+          </button>
+        </>}
       </fieldset>
     </Sheet>
   );

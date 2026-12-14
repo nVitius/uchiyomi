@@ -4118,10 +4118,17 @@ standalone, full-screen app icon; **Profile → Settings → This device → Ins
 steps for the browser you are in.
 
 To save a series on this device, tap **Offline**. **Next 10** starts where the reading button would take you,
-including a chapter in progress. **First 10** starts at the beginning. Change the count, choose **All unread** or
-**All chapters**, or **Pick chapters one by one**. The app remembers your last preset on this device. Saved and
-queued chapters count toward a range and are skipped when saving. The confirmation shows how many new copies
-you'll get. A chapter's ⬇ still saves just that chapter. Tap **Offline** again during a transfer to see progress.
+including a chapter in progress. **First 10** starts at the beginning. Adjust **Number of chapters** for either
+preset. Saved and queued chapters count toward the range but are skipped when saving. For **All unread** and
+**All chapters**, the same field shows how many new copies you'll get and can't be edited. Switch back to
+**Next** or **First** to restore your count.
+
+Tap **Choose chapters** to search by number or title and tick chapters in your usual list order. Saved, queued
+and unavailable chapters can't be selected. **Back** returns to your preset and keeps your ticks until you close
+the sheet. Nothing queues until you tap **Save**. This device remembers the last preset you saved, even after
+you save individual chapters.
+
+A chapter's ⬇ still saves just that chapter. Tap **Offline** again during a transfer to see progress.
 
 The **Offline** tab shows what's saved and a **Sync now** button.
 With **Keep favorites offline** on (**Profile → Settings → This device**), your favorites' next unread chapters

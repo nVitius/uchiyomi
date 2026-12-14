@@ -181,7 +181,7 @@ test('single, selected, and all offline saves use the persistent queue and refre
   assert.match(page, /queueOfflineChapters\(ownerId, id,/);
   assert.match(page, /saveOffline\(\[bookId\]\)/);
   assert.match(page, /saveOffline\(saveable\.map\(/);
-  assert.match(page, /<OfflineSelectionSheet[\s\S]*?onSave=\{saveOffline\} onManual=\{pickChapters\}/);
+  assert.match(page, /<OfflineSelectionSheet[\s\S]*?ascending=\{asc\} onSave=\{saveOffline\}/);
   assert.match(code(read('components/OfflineSelectionSheet.tsx')), /onSave\(todo\.map\(book => book\.id\)\)/);
   assert.doesNotMatch(page, /\bdownloadChapter\(/);
   assert.match(page, /window\.addEventListener\('uchiyomi-offline-chapters-changed', committed\)/);

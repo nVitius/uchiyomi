@@ -49,14 +49,25 @@ test('finished series can still be saved explicitly, and bad ranges cannot queue
   }
 });
 
+test('manual saves use only selected, available chapters in reading order even if the queue changes', () => {
+  const books = [chapter(5), chapter(4, { pruned: true }), chapter(3), chapter(2), chapter(1, read)];
+  const reading = continueChoice(books, () => true);
+  const manual = (ids: string[], saved: string[] = [], queued: string[] = []) =>
+    chaptersToSave(books, reading, new Set(saved), new Set(queued), { range: 'manual', picked: new Set(ids) }).map(b => b.id);
+  assert.deepEqual(manual([]), []);
+  assert.deepEqual(manual(['5', '1', '5', 'missing']), ['1', '5']);
+  assert.deepEqual(manual(['1', '2', '3', '4', '5'], ['2'], ['3']), ['1', '5']);
+  assert.deepEqual(manual(['1', '5'], ['1'], ['5']), []);
+});
+
 test('the initial sheet previews the new chapter count and offers manual selection without submitting', () => {
   const books = [chapter(1, read), chapter(2), chapter(3)];
   const html = renderToStaticMarkup(createElement(OfflineSelectionSheet, {
     title: 'Title', books, reading: continueChoice(books, () => true), saved: new Set(['2']), queued: new Set<string>(),
-    onSave: async () => assert.fail('submitted while opening'), onManual: () => {}, onClose: () => {},
+    onSave: async () => assert.fail('submitted while opening'), ascending: true, onClose: () => {},
   }));
   assert.match(html, /role="dialog" aria-modal="true" aria-label="Save offline"/);
-  for (const label of ['Next 10', 'First 10', 'All unread', 'All chapters', 'Pick chapters one by one', 'Starting with Ch. 3', 'Save 1 chapter']) {
+  for (const label of ['Next 10', 'First 10', 'All unread', 'All chapters', 'Choose chapters', 'Starting with Ch. 3', 'Save 1 chapter']) {
     assert.ok(html.includes(label), label);
   }
 });

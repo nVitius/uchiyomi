@@ -5,7 +5,8 @@ The series page already knows the reader's Continue destination, which chapters 
 ## Decisions
 
 - Use the existing Continue choice and chapter order for Next. First counts from the beginning. Both count readable chapters before excluding saved and queued copies, so First 10 never unexpectedly extends past the first ten readable chapters. Unread includes a chapter in progress.
-- Keep the picker separate from individual row actions. Save only the preset and count in local preferences. Opening the picker or moving to manual selection starts no work.
+- Keep the count in place for All unread and All chapters. Show the number of new copies and disable editing without overwriting the count for Next and First.
+- Keep the searchable checklist in the Save offline sheet. Keep ticks in memory until the sheet closes. Only a confirmed preset save updates local preferences.
 - Persist the owner, series, chapter IDs and per-chapter progress in IndexedDB. Deduplicate inside a transaction and publish only complete chapters. Retry can reuse healthy staged files.
 - The iOS gateway submits scoped transfers and retains handles across suspension. Transfer completion and reader import are separate milestones. The optional Live Activity reports transfers while the Offline page reports saved copies.
 

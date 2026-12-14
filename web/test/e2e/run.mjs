@@ -466,8 +466,23 @@ try {
       phase = 'queuing the series';
       const saveButton = await page.waitForSelector('::-p-aria(Choose chapters to save offline)');
       await tapVisible(saveButton);
-      const all = await page.waitForSelector('input[name="offline-range"][value="all"]');
-      await tapVisible(all);
+      const countY = () => page.$eval('#offline-count', field => field.getBoundingClientRect().top);
+      const beforeY = await countY();
+      for (const range of ['unread', 'all']) {
+        await tapVisible(await page.waitForSelector('input[name="offline-range"][value="' + range + '"]'));
+        if (!await page.$('#offline-count:disabled') || Math.abs(await countY() - beforeY) > 1) {
+          bad('the preset moved or removed the chapter count');
+        }
+      }
+      phase = 'choosing chapters inside the download sheet';
+      await tapVisible(await page.waitForSelector('::-p-aria(Choose chapters)'));
+      const pick = await page.waitForSelector('[data-offline-book]:enabled');
+      await tapVisible(pick);
+      if (!await page.$('[data-offline-book]:checked') || firstManifest) bad('a manual choice should wait for confirmation');
+      await tapVisible(await page.waitForSelector('[data-shell-sheet] button[aria-label="Back"]'));
+      await page.waitForSelector('input[name="offline-range"][value="all"]:checked');
+      if (firstManifest || await page.$('[data-selection-toolbar]')) bad('the picker changed the series selection or queued early');
+      phase = 'queuing the series';
       const confirm = await page.waitForSelector('[data-offline-save-confirm]');
       await tapVisible(confirm);
       phase = 'opening the queued download';

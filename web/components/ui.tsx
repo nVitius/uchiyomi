@@ -91,7 +91,7 @@ export function OnBody({ children }: { children: ReactNode }) {
  * `data-lenis-prevent` on the scroller is not optional: Lenis drives smooth scrolling for the whole app, and
  * without it a flick inside the sheet scrolls the chapter behind it instead.
  */
-export function Sheet({ title, onClose, overBottomNav, action, footer, wrapTitle, lead, subtitle, children }: {
+export function Sheet({ title, onClose, overBottomNav, action, footer, wrapTitle, lead, subtitle, expanded, children }: {
   title: string;
   onClose: () => void;
   /** Something small beside the close button: the (i) that opens the explainer, for instance. */
@@ -120,6 +120,8 @@ export function Sheet({ title, onClose, overBottomNav, action, footer, wrapTitle
    * keep that clearance until lg, when BottomNav hides (including wider phones and unfolded screens).
    */
   overBottomNav?: boolean;
+  /** Keep the panel at its maximum height while a list inside it is filtered. */
+  expanded?: boolean;
   /**
    * A title that is a phrase, not a name: it wraps onto a second line rather than being cut. The renumbering
    * plan's German "Nach Erscheinungsreihenfolge nummerieren" read "…numme…" at 390 px, its verb gone. Off by
@@ -159,7 +161,7 @@ export function Sheet({ title, onClose, overBottomNav, action, footer, wrapTitle
         ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         className={`glass flex w-full flex-col rounded-t-3xl border border-ink-700 pt-4
-                   sm:mb-6 sm:max-w-xl sm:rounded-3xl ${footer ? 'max-h-[85vh]' : 'max-h-[75vh]'} ${
+                   sm:mb-6 sm:max-w-xl sm:rounded-3xl ${expanded ? 'h-full' : ''} ${footer ? 'max-h-[85vh]' : 'max-h-[75vh]'} ${
                      overBottomNav
                        ? 'pb-[calc(5.75rem+env(safe-area-inset-bottom))] lg:pb-[max(1rem,env(safe-area-inset-bottom))]'
                        : 'pb-[max(1rem,env(safe-area-inset-bottom))]'
