@@ -207,17 +207,15 @@ try {
 
     if (consoleErrors.length > before) bad(`${path}: ${consoleErrors.length - before} console error(s)`);
 
-    // The Offline tab is this device's copies and nothing else (v0.49.0): the server's downloads moved to
-    // Library -> Downloads, and one line points there. Reintroduce <ServerDownloads> on the page: "the Offline
-    // tab still shows the server's downloads" fails.
+    // The Offline summary covers saved copies on this device, even when the server is online.
     if (name === 'downloads') {
       const dl = await page.evaluate(() => ({
-        server: /On the server|Downloading now/.test(document.body.innerText || '') || !!document.querySelector('[data-downloads-view]'),
-        pointer: !!document.querySelector('[data-server-downloads-pointer] a[href*="view=downloads"]'),
+        server: !!document.querySelector('[data-downloads-view], [data-downloads-empty], p a[href*="view=downloads"]'),
+        summary: document.querySelector('[data-offline-summary]')?.textContent,
       }));
-      if (dl.server) bad('the Offline tab still shows the server\'s downloads');
-      else if (!dl.pointer) bad('the Offline tab does not point to Library -> Downloads');
-      else ok('the Offline tab is this device only, and points to Library -> Downloads');
+      if (dl.server || /On the server|Downloading now/.test(text)) bad('the Offline tab shows server downloads');
+      else if (!dl.summary) bad('the Offline tab has no saved chapter count');
+      else ok('the Offline tab summarizes this device’s copies');
     }
     if (name === 'serverdl') {
       const v = await page.evaluate(() => ({
@@ -442,6 +440,9 @@ try {
       await sleep(20000);   // three tiny seeded chapters; the button reads "Saving…" while it works
       await page.goto(`${BASE}/downloads`, { waitUntil: 'networkidle2', timeout: 60000 });
       await sleep(2500);
+      await page.waitForFunction(() =>
+        /\d+ chapters? · [1-9]\d*(?:\.\d+)? [KMG]?B/.test(document.querySelector('[data-offline-summary]')?.textContent || ''));
+      ok('the Offline summary shows the saved chapter count and measured bytes');
       const card = '[data-offline-series-list] [data-offline-series]';
       const toggle = await page.waitForSelector(card + ' h2 button[aria-expanded="false"]');
       const rows = await toggle.evaluate(el => el.getAttribute('aria-controls'));
@@ -633,11 +634,11 @@ try {
         signedOut: !!document.querySelector('input[type=password]'),
         path: location.pathname,
         readerLinks: document.querySelectorAll('[data-offline-series] ul a[href*="/reader"]').length,
-        pointer: !!document.querySelector('[data-server-downloads-pointer]'),
+        server: !!document.querySelector('[data-downloads-view], [data-downloads-empty], p a[href*="view=downloads"]'),
       }));
       page.off('request', countJobs);
       jobsAsked ? bad(`offline, the app asked the server what it is fetching ${jobsAsked} time(s)`) : ok('offline, nothing asks the server what it is fetching');
-      if (home.pointer) bad('offline, the Offline tab points to Library -> Downloads, which needs the server');
+      if (home.server) bad('offline, the Offline tab shows server downloads');
       await shot('26-coldboot-downloads');
       if (home.signedOut) bad('a cold boot with no network showed the sign-in page');
       else if (!/\/downloads/.test(home.path)) bad(`a cold boot with no network landed on ${home.path}, not the downloads`);

@@ -38,9 +38,9 @@ The client SHALL respect the account's chapter list order offline and use ascend
 - **THEN** the manifest includes only that caller's position and its original timestamp
 - **AND** a transfer finishing later preserves any newer progress already on the device
 
-### Requirement: Accurate saved sizes and estimated allowance
+### Requirement: Accurate saved sizes
 
-The Offline page SHALL report the measured size of saved page blobs and distinguish these bytes from an estimated site storage allowance.
+The Offline page SHALL summarize the saved chapter count and measured size of saved page blobs for the current account on this device.
 
 #### Scenario: Missing server sizes
 
@@ -53,7 +53,8 @@ The Offline page SHALL report the measured size of saved page blobs and distingu
 - **THEN** the chapter is accessible while the client measures its own committed blobs locally
 - **AND** measurement cannot recreate a deleted chapter or overwrite newer progress
 
-#### Scenario: Browser underreports site usage
+#### Scenario: Viewing saved copies online or offline
 
-- **WHEN** the browser reports less usage than the measured total
-- **THEN** the meter counts at least the measured bytes against the estimated site quota and never shows negative remaining space
+- **WHEN** the reader opens Offline with or without a connection
+- **THEN** the page shows the saved chapter count and includes the total size once measured
+- **AND** the page omits the browser quota meter and link to server downloads

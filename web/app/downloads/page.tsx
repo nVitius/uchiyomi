@@ -5,8 +5,7 @@ import { getCurrentUser } from '@/lib/api';
 import { chapterOrderAsc } from '@/lib/chapterOrder';
 import { offlineContinue, offlineProgress, orderOfflineChapters } from '@/lib/offlineReading';
 import { readerHref } from '@/lib/healthLinks';
-import { OfflineStorageMeter } from '@/components/OfflineStorageMeter';
-import { listDownloadsWithSizes, deleteDownload, deleteSeriesDownloads, clearAllDownloads, storageEstimate, OfflineChapter } from '@/lib/downloads';
+import { listDownloadsWithSizes, deleteDownload, deleteSeriesDownloads, clearAllDownloads, OfflineChapter } from '@/lib/downloads';
 import { OfflineCover } from '@/components/OfflineCover';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { runSmartOffline } from '@/lib/offlineSync';
@@ -18,8 +17,7 @@ import { IcTrash, IcPlay, IcWifiOff, IcRefresh, IcChevronRight } from '@/compone
 import { t as tr } from '@/lib/i18n';
 import { useRouter } from 'next/navigation';
 import { isDesktop, serverReachableHint } from '@/lib/desktop';
-import { canDownload, useAuth } from '@/lib/auth';
-import { downloadsHref } from '@/lib/libraryView';
+import { useAuth } from '@/lib/auth';
 
 function hasSize(chapter: OfflineChapter): boolean {
   return chapter.sizeMeasured === true;
@@ -37,7 +35,6 @@ export default function DownloadsPage() {
 
 function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'user' | 'status'>) {
   const [items, setItems] = useState<OfflineChapter[]>([]);
-  const [usage, setUsage] = useState({ usage: 0, quota: 0 });
   const [loaded, setLoaded] = useState(false);
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -66,7 +63,6 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
       setLoaded(true);
     };
     void listDownloadsWithSizes(ownerId, showChapters, controller.signal).then(showChapters);
-    void storageEstimate().then(estimate => { if (isCurrent()) setUsage(estimate); }).catch(() => {});
     return () => controller.abort();
   }, [desktop, ownerId, revision]);
   useEffect(() => {
@@ -150,7 +146,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
           </button>
         </div>
         <div className="mt-1 flex items-center gap-2 text-xs text-fog-500">
-          <span>{items.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: items.length })}
+          <span data-offline-summary>{items.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: items.length })}
             {items.length > 0 && totalBytes != null && <> · {bytes(totalBytes)}</>}</span>
           {!online && <span className="inline-flex items-center gap-1 text-accent"><IcWifiOff width={13} height={13} /> {tr('offline')}</span>}
           {items.length > 0 && (
@@ -158,17 +154,7 @@ function DeviceDownloads({ user, status }: Pick<ReturnType<typeof useAuth>, 'use
               <IcTrash width={13} height={13} />{tr('Delete all')}</button>
           )}
         </div>
-        {loaded && <OfflineStorageMeter savedBytes={totalBytes} estimate={usage} />}
       </header>
-
-      {/* This page is this device's copies, and only them (v0.49.0). What the server fetches moved to Library ->
-          Downloads; one line says so, for whoever learned to look here since v0.48.1 -- and only online and
-          signed in, since offline there is no server to show, and it asks the server nothing itself. */}
-      {online && status === 'authed' && canDownload(user) && (
-        <p data-server-downloads-pointer className="px-5 pt-3 text-xs text-fog-500 lg:px-0">
-          <Link href={downloadsHref()} className="hover:text-fog-200 hover:underline">{tr('What the server fetches is under Library → Downloads.')}</Link>
-        </p>
-      )}
 
       {loaded && items.length === 0 ? (
         <EmptyState art={ART.emptyDownloads} title={tr('No downloads yet')}

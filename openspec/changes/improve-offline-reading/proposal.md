@@ -1,13 +1,13 @@
 ## Why
 
-Saved chapters currently follow download time. To resume, a reader can have to scan hundreds of rows in a different order from the series page. Missing server size estimates also make a full chapter appear empty and the site's storage meter can report less than the saved chapters alone.
+Saved chapters currently follow download time. To resume, a reader can have to scan hundreds of rows in a different order from the series page. Missing server size estimates can make a full chapter appear empty. Browser storage estimates include unrelated data and can obscure the space used by saved copies.
 
 ## What Changes
 
 - Keep the existing Offline page. Give each series a reading shortcut and an independently expandable chapter list that starts collapsed.
 - Follow the account's chapter order even on a cold offline launch. Show the last page or completion beside each chapter.
 - Include the chapter sort key and the requesting account's reading position in the download manifest when available.
-- Measure saved image bytes, including for earlier downloads, and label the browser's remaining site allowance as an estimate.
+- Show the chapter count and measured image sizes, including for earlier downloads. Remove the storage estimate and link to server downloads from Offline.
 
 ## Capabilities
 
