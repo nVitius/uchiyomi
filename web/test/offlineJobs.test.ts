@@ -347,7 +347,7 @@ for (const persistent of [false, true]) {
     let failing = true;
     const put = IDBObjectStore.prototype.put;
     t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
-      if (failing && this.name === 'pages' && String(args[1]).includes(':pending:')) {
+      if (failing && this.name === 'pages' && String(args[1]).includes(':copy:')) {
         failures++;
         if (!persistent && failures === 2) failing = false;
         throw failures === 1 ? new DOMException('Attempt to delete range from database without an in-progress transaction', 'UnknownError')

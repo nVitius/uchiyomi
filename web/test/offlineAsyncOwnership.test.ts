@@ -62,11 +62,11 @@ test('a page BODY finishing after account switch is refused before writing any b
 
 test('an interrupted refresh of an already completed download preserves its original bytes and metadata',async()=>{
   await offline.downloadChapter('private');
-  const original=await offline.getOfflineChapter('private'),page=await offline.getPageBlob('private',1);
+  const original=await offline.getOfflineChapter('private'),page=await offline.getPageBlob('private',1),keys=(await stored()).pageKeys;
   pendingPage=deferred<Response>();pageStarted=deferred<void>();const retry=offline.downloadChapter('private'),rejected=assert.rejects(retry,error=>offline.offlineAccountChanged(error));
   await pageStarted.promise;client.setCurrentUser(B);pendingPage.resolve(new Response('new private page'));await rejected;
   client.setCurrentUser(A);assert.deepEqual(await offline.getOfflineChapter('private'),original);assert.equal(await(await offline.getPageBlob('private',1))!.text(),await page!.text());
-  assert.ok((await stored()).pageKeys.every(key=>!String(key).includes(':pending:')),'only this attempt’s staging blobs were cleaned');
+  assert.deepEqual((await stored()).pageKeys,keys,'only this attempt’s staging blobs were cleaned');
 });
 
 test('queue opening and explicit old-owner callbacks never stamp a new owner',async()=>{
@@ -100,7 +100,7 @@ test('an account switch halfway through deletion rolls back both pages and compl
   await offline.downloadChapter('completed');const before=await stored(),original=IDBObjectStore.prototype.delete;
   IDBObjectStore.prototype.delete=function(key:IDBValidKey){
     const request=original.call(this,key);
-    if(this.name==='pages'&&String(key)===A+':completed:1')request.addEventListener('success',()=>{client.setCurrentUser(B);},{once:true});
+    if(this.name==='pages')request.addEventListener('success',()=>{client.setCurrentUser(B);},{once:true});
     return request;
   };
   try{await assert.rejects(offline.deleteDownload('completed',A),error=>offline.offlineAccountChanged(error));}

@@ -92,7 +92,7 @@ test('imports a staged chapter offline and keeps its complete copy after truncat
     assert.equal(await (await getPageBlob(book, 1, owner))?.text(), 'first');
     const db = await openDB('yomi-offline');
     try {
-      assert.deepEqual(await db.getAllKeys('pages'), [`${owner}:${book}:1`, `${owner}:${book}:2`]);
+      assert.deepEqual(await db.getAllKeys('pages'), [1, 2].map(n => `${owner}:${book}:copy:${saved.pageSet}:${n}`));
     } finally { db.close(); }
   }
   assert.ok(paths.every(path => path.startsWith('/__uchiyomi/')), 'No network-dependent API, manifest or page request');

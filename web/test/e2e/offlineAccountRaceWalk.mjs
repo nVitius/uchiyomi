@@ -63,7 +63,7 @@ async function records(){return page.evaluate(async()=>{
       tx.oncomplete=()=>resolve([c.result,k.result,v.result]);tx.onerror=()=>reject(tx.error);
     });
     const pages=await Promise.all(keys.map(async(key,index)=>({key,size:blobs[index].size,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blobs[index].arrayBuffer())),byte=>byte.toString(16).padStart(2,'0')).join('')})));
-    return{chapters:chapters.map(row=>({key:row.key,userId:row.userId,bookId:row.bookId,seriesId:row.seriesId,pageCount:row.pageCount})),pages};
+    return{chapters:chapters.map(row=>({key:row.key,pageSet:row.pageSet,userId:row.userId,bookId:row.bookId,seriesId:row.seriesId,pageCount:row.pageCount})),pages};
   }finally{db.close();}
 });}
 async function waitStored(bookId){for(let n=0;n<160;n++){if((await records()).chapters.some(row=>row.bookId===bookId))return;await sleep(100);}throw new Error('offline chapter was not committed');}
@@ -90,7 +90,8 @@ try{
   check('real service worker controls the initial app',await page.evaluate(()=>!!navigator.serviceWorker.controller));
   const first=await upload(1,1);seriesId=first.seriesId;completedBookId=first.bookId;
   await page.goto(`${base}/series/?id=${seriesId}`,{waitUntil:'networkidle2'});await page.locator('::-p-aria(Save all offline)').click();await waitStored(completedBookId);
-  const before=await records();check('first real private chapter is fully saved under A',before.chapters.some(row=>row.key===`${owner.id}:${completedBookId}`)&&before.pages.some(row=>row.key===`${owner.id}:${completedBookId}:1`));
+  const before=await records(),saved=before.chapters.find(row=>row.key===`${owner.id}:${completedBookId}`);
+  check('first real private chapter is fully saved under A',saved?.pageSet&&before.pages.some(row=>row.key===`${saved.key}:copy:${saved.pageSet}:1`));
   const second=await upload(2,2);pendingBookId=second.bookId;
   await page.reload({waitUntil:'networkidle2'});await page.waitForSelector('[data-topbar]');
   // Network-domain interception cannot reliably pause the final network response behind a worker.
@@ -105,7 +106,7 @@ try{
   await page.locator('::-p-aria(Save all offline)').click();
   for(let n=0;n<300&&!held;n++)await sleep(100);assert.ok(held,'an actual second-page response must be paused');assert.equal(held.responseStatusCode,200,'the real server authorized A before the switch');
   const during=await records();check('race holds a real authorized private response',race.heldResponse.status===200&&race.heldResponse.privateHeader==='1');
-  check('first page is staged under A while the chapter remains unpublished',during.pages.some(row=>row.key.startsWith(`${owner.id}:${pendingBookId}:pending:`))&&!during.chapters.some(row=>row.bookId===pendingBookId));await shot('a-download-paused');
+  check('first page is staged under A while the chapter remains unpublished',during.pages.some(row=>row.key.startsWith(`${owner.id}:${pendingBookId}:copy:`))&&!during.chapters.some(row=>row.bookId===pendingBookId));await shot('a-download-paused');
   await page.evaluate(nonce=>{window.__offlineRaceDocument=nonce;},nonce);
   const switched=page.waitForResponse(response=>new URL(response.url()).pathname==='/auth/switch'&&response.request().method()==='POST').then(response=>({status:response.status()}));
   const restored=page.waitForResponse(response=>new URL(response.url()).pathname==='/auth/refresh'&&response.status()===200).then(response=>response.json());
@@ -124,7 +125,7 @@ try{
   check('interrupted chapter was never published as complete',!after.chapters.some(row=>row.bookId===pendingBookId));
   check('completed A download metadata survives the account switch',JSON.stringify(after.chapters.filter(row=>row.bookId===completedBookId))===JSON.stringify(before.chapters.filter(row=>row.bookId===completedBookId)));
   check('completed A page bytes survive without changes',JSON.stringify(after.pages.filter(row=>row.key.startsWith(`${owner.id}:${completedBookId}:`)))===JSON.stringify(before.pages.filter(row=>row.key.startsWith(`${owner.id}:${completedBookId}:`))));
-  check('any interrupted staging blobs remain immutable A-owned',after.pages.filter(row=>row.key.includes(':pending:')).every(row=>row.key.startsWith(owner.id+':')));
+  check('any interrupted staging blobs remain immutable A-owned',after.pages.filter(row=>row.key.includes(':'+pendingBookId+':copy:')).every(row=>row.key.startsWith(owner.id+':')));
   await page.goto(base+'/library/?view=downloads',{waitUntil:'networkidle2'});check('B offline library does not display A private title',!(await page.$eval('body',node=>node.innerText)).includes(title));await shot('b-downloads-isolated');
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});await page.reload({waitUntil:'networkidle2'});check('real service worker is restored after the pause test',await page.evaluate(()=>!!navigator.serviceWorker.controller));
   offline=true;await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await page.waitForSelector('[data-topbar]');
