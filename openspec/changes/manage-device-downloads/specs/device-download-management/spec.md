@@ -18,6 +18,13 @@ Offline SHALL allow the active account to pause, resume and cancel batches while
 
 The app SHALL sort saved series by recent save, title or size and confirm removal of selected local copies.
 
+#### Scenario: Enter selection without losing your place
+
+- **WHEN** a reader taps Select on Offline
+- **THEN** the saved series, expanded chapters and reading shortcuts keep their positions
+- **AND** checkboxes replace the delete controls and bulk actions appear above any bottom navigation
+- **AND** Done restores reading actions and clears the selection
+
 #### Scenario: Remove a subset
 
 - **WHEN** the user confirms removal of selected chapters or series

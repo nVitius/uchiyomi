@@ -207,19 +207,17 @@ try {
 
     if (consoleErrors.length > before) bad(`${path}: ${consoleErrors.length - before} console error(s)`);
 
-    // The Offline tab is this device's copies and nothing else (v0.49.0): the server's downloads moved to
-    // Library -> Downloads, and one line points there. Reintroduce <ServerDownloads> on the page: "the Offline
-    // tab still shows the server's downloads" fails.
+    // The Offline summary covers saved copies on this device, even when the server is online.
     if (name === 'downloads') {
       const dl = await page.evaluate(() => ({
-        server: /On the server|Downloading now/.test(document.body.innerText || '') || !!document.querySelector('[data-downloads-view]'),
-        pointer: !!document.querySelector('[data-server-downloads-pointer] a[href*="view=downloads"]'),
+        server: !!document.querySelector('[data-downloads-view], [data-downloads-empty], p a[href*="view=downloads"]'),
+        summary: document.querySelector('[data-offline-summary]')?.textContent,
         deviceLink: !!document.querySelector('main header a[href*="view=device"]'),
       }));
-      if (dl.server) bad('the Offline tab still shows the server\'s downloads');
+      if (dl.server || /On the server|Downloading now/.test(text)) bad('the Offline tab shows server downloads');
       else if (dl.deviceLink) bad('the Offline header duplicates the device Library destination');
-      else if (!dl.pointer) bad('the Offline tab does not point to Library -> Downloads');
-      else ok('the Offline tab is this device only, and points to Library -> Downloads');
+      else if (!dl.summary) bad('the Offline tab has no saved chapter count');
+      else ok('the Offline tab summarizes this device’s copies');
     }
     if (name === 'serverdl') {
       const v = await page.evaluate(() => ({
@@ -490,6 +488,9 @@ try {
       { timeout: 60000 });
       await shot('phone-offline-download-progress');
       phase = 'opening the initially collapsed series';
+      await page.waitForFunction(() =>
+        /\d+ chapters? · [1-9]\d*(?:\.\d+)? [KMG]?B/.test(document.querySelector('[data-offline-summary]')?.textContent || ''));
+      ok('the Offline summary shows the saved chapter count and measured bytes');
       const card = '[data-offline-series-list] [data-offline-series]';
       const toggle = await page.waitForSelector(card + ' h2 button[aria-expanded="false"]');
       const rows = await toggle.evaluate(el => el.getAttribute('aria-controls'));
@@ -520,6 +521,25 @@ try {
       await page.keyboard.press('Space');
       await waitForDisclosure(true);
       ok('saved series starts collapsed, stays open as chapters arrive, and reopens with the keyboard after closing');
+      phase = 'selecting chapters without shifting the list';
+      const layout = () => page.$eval(card, series => [series, series.querySelector('li')].flatMap(el => {
+        const box = el.getBoundingClientRect();
+        return [Math.round(box.top + scrollY), box.height];
+      }));
+      const beforeSelect = await layout();
+      const select = await page.waitForSelector('[data-offline-select]');
+      await tapVisible(select);
+      await page.waitForSelector('[data-selection-toolbar]', { visible: true });
+      await waitForDisclosure(true);
+      const duringSelect = await layout();
+      await tapVisible(await page.waitForSelector(card + ' li label'));
+      await page.waitForSelector(card + ' li input:checked');
+      await tapVisible(select);
+      await page.waitForSelector('[data-selection-toolbar]', { hidden: true });
+      await waitForDisclosure(true);
+      if (duringSelect.some((n, i) => n !== beforeSelect[i])) bad('selecting chapters moved the saved series or chapter rows');
+      else ok('Select keeps the expanded chapter list in place and Done exits selection');
+
       saved = await page.evaluate(() =>
         [...document.querySelectorAll('[data-offline-series-list] ul a[href*="/reader"]')].map(a => a.getAttribute('href')));
       ok('saved chapters appeared on the open Offline page as the queue finished');
@@ -701,7 +721,7 @@ try {
         device: location.pathname === '/library/' && new URLSearchParams(location.search).get('view') === 'device',
         series: document.querySelectorAll('[data-device-series]').length,
         manage: !!document.querySelector('[data-device-library] a[href="/downloads/"]'),
-        pointer: !!document.querySelector('[data-server-downloads-pointer], [data-view-tab=downloads]'),
+        pointer: !!document.querySelector('[data-view-tab=downloads]'),
       }));
       page.off('request', countJobs);
       jobsAsked ? bad('the offline Library asked the server what it is fetching') : ok('offline, nothing asks the server what it is fetching');

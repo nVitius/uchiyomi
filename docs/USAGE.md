@@ -1220,8 +1220,7 @@ shown to whoever added it and to admins. A failed download is shown only to whoe
 and only they can dismiss it. Server tasks are an admin's, plus a bulk *Fetch newest* for whoever started it.
 Members who may not add series see none of this: no ring, no switch.
 
-The **Offline** tab is something else: only the copies saved **on this device** for reading offline. It no
-longer lists what the server fetches; one line there points to Library → Downloads.
+Open **Offline** to see the chapters saved on this device for reading without a connection.
 
 ### Fetching a whole series slowly: the slow archive
 
@@ -4132,16 +4131,17 @@ On **Offline**, tap a series title to see its saved chapters in your preferred o
 collapsed. Use **Continue** to resume your latest unfinished chapter or **Next** to open the next saved
 chapter. Each row shows the saved page or **Finished** where available.
 
-Chapter sizes count saved images. Earlier downloads may take a moment to measure. The storage bar
-estimates how much more this site can store. Your device may have a different amount of free space.
+The chapter count and total size cover your saved copies on this device. Sizes count the saved
+images and may take a moment to appear for earlier downloads.
 
 Use **Offline** to pause or resume a batch, cancel its remaining transfers, or retry a failure.
 Saved chapters stay readable. A paused chapter may restart its transfer on resume. Paused batches
 stay paused through a restart or favorites sync. A future sync may save an unread favorite again
 after you cancel the batch or delete its copies.
 
-Sort saved series by the latest save, size or title. Tap **Manage** to select series, individual
-chapters or all finished chapters and review the count before deleting copies from this device.
+Sort saved series by the latest save, size or title. Tap **Select** to choose whole series or
+individual chapters. The action bar lets you select all chapters or just finished ones and review
+the count before deleting copies from this device. Tap **Done** to return to reading.
 
 Under **Profile → Settings → This device → Remove finished chapters**, choose **After reading**,
 **After 24 hours** or **After 7 days** to clear copies automatically. The default is **Never**.
