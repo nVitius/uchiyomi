@@ -8,7 +8,6 @@ import { join } from 'node:path';
 const DSN=process.env.TEST_DATABASE_URL;
 const skip=DSN ? false : 'set TEST_DATABASE_URL to run';
 let root:string, app:any, q:any, a:string, b:string, admin:string, privateSeries:string, privateBook:string;
-const sharedFolder = 'Shared cover ' + randomUUID();
 let scopes:typeof import('../src/lib/contentScope');
 let vis:typeof import('../src/lib/visibility');
 let trackers:typeof import('../src/lib/trackers');
@@ -41,8 +40,6 @@ before(async()=>{
   const zip=new ((await import('adm-zip')).default)();
   zip.addFile('001.png',await (await import('sharp')).default({create:{width:8,height:8,channels:3,background:'#34aabb'}}).png().toBuffer());
   await writeFile(join(path,'Chapter 1.cbz'),zip.toBuffer());
-  await mkdir(join(process.env.LIBRARY_ROOT!,sharedFolder));
-  await writeFile(join(process.env.LIBRARY_ROOT!,sharedFolder,'Chapter 1.cbz'),zip.toBuffer());
   await (await import('../src/lib/library')).persistScan();
   const [series]=await q('SELECT id FROM lib_series WHERE folder=$1',[folder]);privateSeries=series.id;
   privateBook=(await q('SELECT id FROM lib_books WHERE series_id=$1',[privateSeries]))[0].id;
@@ -76,7 +73,7 @@ after(async()=>{
   if(!DSN)return;
   releaseDelayed();globalThis.fetch=realFetch;await app?.close();
   const ids=[a,b,admin].filter(Boolean);
-  await q('DELETE FROM lib_series WHERE owner_user_id=ANY($1::uuid[]) OR source_id=$2 OR folder=$3',[ids,'private_fixture_source',sharedFolder]);
+  await q('DELETE FROM lib_series WHERE owner_user_id=ANY($1::uuid[]) OR source_id=$2',[ids,'private_fixture_source']);
   await q('DELETE FROM libraries WHERE owner_user_id=ANY($1::uuid[])',[ids]);
   await q('DELETE FROM users WHERE id=ANY($1::uuid[])',[ids]);
   await rm(root,{recursive:true,force:true});
@@ -104,52 +101,6 @@ test('two accounts cannot name private libraries or access titles, manifests, im
   }
   const libraries=(await app.inject({url:'/api/libraries',headers:as(b)})).json();
   assert.ok(!JSON.stringify(libraries).includes(`private_${a}`));
-});
-test('only session covers matching a shared-only search get the account and grant cache scope', {skip}, async () => {
-  const header = 'x-uchiyomi-cover-scope';
-  const search = async (id:string, suffix='') => {
-    const res = await app.inject({method:'POST', url:'/api/series/search'+suffix, headers:as(id), payload:{}});
-    assert.equal(res.statusCode, 200, res.body);
-    return res.headers[header];
-  };
-  const scope = await search(b);
-  assert.match(scope, /^[0-9a-f]{32}$/);
-  assert.equal(await search(b, '?adult=1&sort=name'), scope);
-  assert.equal(await search(a), undefined, 'owning private content disables the scope');
-  assert.notEqual(await search(admin), scope);
-
-  const [{id}] = await q('SELECT id FROM lib_series WHERE folder=$1',[sharedFolder]);
-  const path = '/img/series/'+id+'/thumb?v=2';
-  const cover = (suffix:string, headers:object=cookie(b)) => app.inject({url:path+suffix, headers});
-  const cs = '&cs='+scope;
-  for (const suffix of [cs, '&av=7'+cs+'&cb=99']) {
-    const res = await cover(suffix);
-    assert.equal(res.statusCode, 200, res.body);
-    assert.equal(res.headers[header], scope);
-    assert.match(res.headers['cache-control'], /private, max-age=86400/);
-  }
-  for (const suffix of ['', cs+'&w=800', cs+'&other=1', cs+cs, cs+'&cb=bad']) {
-    assert.equal((await cover(suffix)).headers[header], undefined);
-  }
-  const {issueApiToken} = await import('../src/lib/auth');
-  const {token} = await issueApiToken(b, 'cover test', ['read'], null);
-  const bearer = {authorization:'Bearer '+token};
-  for (const headers of [cookie(admin), bearer, {...cookie(b), ...bearer}]) {
-    const res = await cover(cs, headers);
-    assert.equal(res.statusCode, 200, res.body);
-    assert.equal(res.headers[header], undefined);
-  }
-  const denied = await app.inject({url:'/img/series/'+privateSeries+'/thumb?v=2'+cs, headers:cookie(b)});
-  assert.equal(denied.statusCode, 404);
-  assert.equal(denied.headers[header], undefined);
-  assert.equal((await cover(cs, { ...cookie(b), range:'bytes=0-5' })).headers[header], undefined);
-  assert.equal((await app.inject({url:'/api/libraries',headers:as(b)})).headers[header], undefined);
-  await q('UPDATE users SET max_age_rating=16 WHERE id=$1',[b]);
-  try {
-    assert.notEqual(await search(b), scope, 'a changed age cap rotates the scope');
-  } finally {
-    await q('UPDATE users SET max_age_rating=NULL WHERE id=$1',[b]);
-  }
 });
 test('own private library is independent of shared allowlist, but deny-all and disabled account stay authoritative',{skip},async()=>{
   await q("INSERT INTO user_libraries(user_id,library_id) VALUES($1,'unrelated')",[a]);
@@ -283,23 +234,14 @@ test('deleting an account or managed library with private content is a safe conf
   await scopes.ensurePrivateLibrary(empty.id);
   assert.equal(await scopes.deleteAccountPreservingPrivate(empty.id),'deleted','empty managed metadata can be removed safely');
 });
-test('a no-store or private response and classification failure always withhold the cover scope', {skip}, async () => {
-  const {privateResponseHeaders} = await import('../src/routes/privateLibrary');
-  const search = async (userId:string, headers:Map<string,string>) => {
-    const url='/api/series/search';
-    await privateResponseHeaders({method:'POST',url,routeOptions:{url},viewCtx:{userId}} as any, {
-      statusCode:200,header(name:string,value:string){headers.set(name,value);return this;},
-      getHeader:(name:string)=>headers.get(name),hasHeader:(name:string)=>headers.has(name),
-    } as any);
-    assert.equal(headers.get('X-Uchiyomi-Cover-Scope'),undefined);
-  };
-  await search(b,new Map([['Cache-Control','private, no-store']]));
-  await search(b,new Map([['X-Uchiyomi-Private','1']]));
-  const headers=new Map([['Vary','Accept-Encoding']]);
-  await search('invalid-uuid',headers);
+test('privacy response classification failure disables implicit caching',{skip},async()=>{
+  const headers=new Map<string,unknown>([['Vary','Accept-Encoding']]);
+  await (await import('../src/routes/privateLibrary')).privateResponseHeaders({url:'/api/history',viewCtx:{userId:'invalid-uuid'}} as any,
+    {header(name:string,value:unknown){headers.set(name,value);return this;},getHeader(name:string){return headers.get(name);}} as any);
   assert.equal(headers.get('X-Uchiyomi-Private'),'1');assert.match(String(headers.get('Cache-Control')),/no-store/);
   assert.equal(headers.get('Vary'),'*','classification failure replaces weaker existing Vary fields with universal cache rejection');
 });
+
 
 test('a member can pause, remove, restore and explicitly delete only their never-published private copy',{skip},async()=>{
   const scope=await scopes.ensurePrivateLibrary(a),folder=`${scope.folderPrefix}/Fixture/Owner managed`;

@@ -655,7 +655,7 @@ test('the Library asks for one card per work, and the card names the work\'s lan
   // `collapseEditions: true` from the grid's search: "the Library asks for one card per work" fails, and Blue Lock
   // sits on the shelf twice.
   const page = code(read('app/library/page.tsx'));
-  assert.match(page, /apiWithHeaders<Page<Series>>\('\/api\/series\/search', \{\s*json: \{ page: pageParam, size: 40, sort: sortBy, condition, query: q \|\| undefined, collapseEditions: true \},\s*\}\)/,
+  assert.match(page, /api<Page<Series>>\('\/api\/series\/search', \{ json: \{ page: pageParam, size: 40, sort: sortBy, condition, query: q \|\| undefined, collapseEditions: true \} \}\)/,
     'the Library asks for one card per work');
   const cards = code(read('components/cards.tsx'));
   assert.match(cards, /\{!!series\.edition\?\.langs && series\.edition\.langs\.length > 1 && \(/, 'the card does not name its languages');

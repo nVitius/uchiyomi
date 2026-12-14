@@ -279,9 +279,8 @@ final class RemoteClient {
                 if !chunk.isEmpty { try await send(chunk) }
             }
             var reply = HTTPResponse(status: http.statusCode, headers: responseHeaders(http), stream: stream)
-            if let scope = http.value(forHTTPHeaderField: "X-Uchiyomi-Cover-Scope"),
-               http.value(forHTTPHeaderField: "Set-Cookie") == nil {
-                reply.applyCoverScope(scope, for: request)
+            if http.value(forHTTPHeaderField: "Set-Cookie") == nil {
+                reply.applyCoverCachePolicy(for: request)
             }
             return reply
         } catch {

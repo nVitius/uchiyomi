@@ -258,23 +258,15 @@ struct HTTPResponse {
     var headLength: Int64?
     private(set) var cacheableCover = false
 
-    // WebKit sees one loopback cookie per server, even when the reader changes accounts.
-    // Only reuse a thumbnail if the server confirms the scope in this exact image URL.
-    mutating func applyCoverScope(_ scope: String, for request: HTTPRequest) {
-        guard status == 200, headers["X-Uchiyomi-Private"] == nil,
-              headers["Vary"]?.contains("*") != true,
-              scope.utf8.count == 32, scope.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase })
-        else { return }
-        if request.method == "POST", request.path == "/api/series/search" {
-            headers["X-Uchiyomi-Cover-Scope"] = scope
-            return
-        }
-        guard request.method == "GET", request.body.isEmpty, request.bodyFile == nil,
-              request.headers["authorization"] == nil, request.headers["range"] == nil,
-              request.headers["if-range"] == nil, headers["Content-Range"] == nil,
+    // WebKit manages the server's private cache lifetime for ordinary 400px series art.
+    // Keep the gateway's no-store default for posters, chapter pages and all other traffic.
+    mutating func applyCoverCachePolicy(for request: HTTPRequest) {
+        guard status == 200, headers["Content-Type"] == "image/webp",
+              headers["X-Uchiyomi-Private"] == nil, headers["Vary"]?.contains("*") != true,
+              headers["Content-Range"] == nil, request.method == "GET", request.body.isEmpty, request.bodyFile == nil,
+              request.headers["authorization"] == nil, request.headers["range"] == nil, request.headers["if-range"] == nil,
               request.headers["cache-control"]?.lowercased().contains("no-store") != true,
-              headers["Content-Type"] == "image/webp",
-              request.target.range(of: #"^/img/series/[A-Za-z0-9_-]+/thumb\?v=2(?:&av=[0-9]+)?&cs=\#(scope)(?:&cb=[0-9]+)?$"#, options: .regularExpression) != nil,
+              request.target.range(of: #"^/img/series/[A-Za-z0-9_-]+/thumb\?v=2(?:&av=[0-9]+)?(?:&cb=[0-9]+)?$"#, options: .regularExpression) != nil,
               headers["Cache-Control"]?.range(of: #"^private, *max-age=[1-9][0-9]*(?:, *stale-while-revalidate=[0-9]+)?$"#, options: .regularExpression) != nil
         else { return }
         cacheableCover = true

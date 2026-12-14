@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDB } from 'idb';
 import { nativeHost, usesNativeCache, publicServerURL, hasNativeAppActions, requestNativeAppAction, acknowledgeNativeAppControls } from '../lib/native';
-import { nativeCoverScope, sharedCoverScope } from '../lib/libraryCovers';
 
 test('server controls are optional and expose only fixed actions on a supported host', () => {
   const saved = (globalThis as any).window;
@@ -44,37 +43,6 @@ test('only the explicit supported iOS host opts out of the PWA cache', () => {
     (globalThis as any).window = { uchiyomiNative: { platform: 'ios', protocolVersion: 2, serverOrigin: 'https://books.example' } };
     assert.equal(usesNativeCache(), true);
   } finally { (globalThis as any).window = saved; }
-});
-
-test('only the iOS Library accepts a valid cover scope from a non-private search response', () => {
-  const saved = (globalThis as any).window;
-  const scope = '0123456789abcdef0123456789abcdef';
-  const headers = new Headers({ 'x-uchiyomi-cover-scope': scope, 'cache-control': 'no-store', vary: 'Cookie, Accept-Encoding' });
-  try {
-    (globalThis as any).window = {};
-    assert.equal(nativeCoverScope(headers), undefined);
-    (globalThis as any).window.uchiyomiNative = { platform: 'ios', protocolVersion: 2 };
-    assert.equal(nativeCoverScope(headers), scope);
-    assert.equal(nativeCoverScope(new Headers()), undefined);
-    for (const invalid of [scope.slice(1), scope + '0', scope.toUpperCase(), scope + '&cb=1', scope + ', ' + scope]) {
-      assert.equal(nativeCoverScope(new Headers({ 'X-Uchiyomi-Cover-Scope': invalid })), undefined);
-    }
-    headers.set('X-Uchiyomi-Private', '1');
-    assert.equal(nativeCoverScope(headers), undefined);
-    headers.delete('X-Uchiyomi-Private');
-    headers.append('Vary', '*');
-    assert.equal(nativeCoverScope(headers), undefined);
-  } finally { (globalThis as any).window = saved; }
-});
-
-test('a missing or changed scope on any Library page falls back to ordinary URLs for the entire shelf', () => {
-  const a = { coverScope: 'a'.repeat(32) }, b = { coverScope: 'b'.repeat(32) };
-  assert.equal(sharedCoverScope(), undefined);
-  assert.equal(sharedCoverScope([a, a]), a.coverScope);
-  assert.equal(sharedCoverScope([a, {}, a]), undefined);
-  assert.equal(sharedCoverScope([{}, a]), undefined);
-  assert.equal(sharedCoverScope([a, b]), undefined);
-  assert.equal(sharedCoverScope([b]), b.coverScope);
 });
 
 test('native progress is saved with its account without touching serviceWorker.ready', async () => {
