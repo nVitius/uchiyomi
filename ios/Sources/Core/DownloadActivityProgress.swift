@@ -18,6 +18,11 @@ struct DownloadActivityProgress: Codable {
         let receivedBytes: Int64
         let expectedBytes: Int64?
         var updatedAt: Date?
+        // A chapter is one unit of work, subdivided so a small transfer can
+        // move the bar before the other requests have response headers.
+        static let unitsPerChapter: Int64 = 1_000_000
+        var partialUnits: Int64 = 0
+        var measuredChapters = 0
         var finished: Bool { transferred + failed == total }
     }
 
@@ -27,15 +32,25 @@ struct DownloadActivityProgress: Codable {
     var snapshot: Snapshot {
         var transferred = 0, failed = 0
         var received: Int64 = 0, expected: Int64? = 0
+        var partialUnits: Int64 = 0, measured = 0
         for chapter in chapters.values {
             if chapter.state == .ready { transferred += 1 }
             if chapter.state == .failed { failed += 1 }
             received += chapter.received
-            if let bytes = chapter.expected { expected = expected.map { $0 + bytes } }
-            else { expected = nil }
+            guard let bytes = chapter.expected, bytes > 0 else { expected = nil; continue }
+            expected = expected.map { $0 + bytes }
+            measured += 1
+            // A restored job can be queued with a previous progress sample.
+            // Only a validated, ready file earns the final unit.
+            if chapter.state == .queued || chapter.state == .transferring {
+                let fraction = Double(min(bytes, max(0, chapter.received))) / Double(bytes)
+                let units = Int64(fraction * Double(Snapshot.unitsPerChapter))
+                partialUnits += min(units, Snapshot.unitsPerChapter - 1)
+            }
         }
         return Snapshot(id: id, total: chapters.count, transferred: transferred, failed: failed,
-                        receivedBytes: received, expectedBytes: expected, updatedAt: updatedAt)
+                        receivedBytes: received, expectedBytes: expected, updatedAt: updatedAt,
+                        partialUnits: partialUnits, measuredChapters: measured)
     }
 
     mutating func record(_ job: OfflineTransferStore.Job) {

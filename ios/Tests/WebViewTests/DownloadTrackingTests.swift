@@ -79,6 +79,47 @@ final class DownloadTrackingTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
+    func testTrackerAdvancesWithTwentyMeasuredAndTenQueuedChapters() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var batch = DownloadActivityProgress()
+        let chapters = (0..<30).map { index in
+            OfflineTransferStore.Job(profile: id, id: UUID(), attempt: UUID(),
+                origin: URL(string: "https://example.test")!, ownerId: "reader", bookId: String(index))
+        }
+        for chapter in chapters { batch.record(chapter) }
+        let tracker = tracker(diagnosticURL: url), job = Job()
+        await tracker.present(batch.snapshot, canStart: true)
+        try XCTUnwrap(launches.first)(job)
+        for chapter in chapters.prefix(20) {
+            batch.progress(chapter.attempt, received: 25, expected: 100)
+        }
+        await tracker.present(batch.snapshot, canStart: false)
+        XCTAssertNil(batch.snapshot.expectedBytes)
+        XCTAssertEqual(job.progress.fractionCompleted, 5.0 / 30, accuracy: 0.000001)
+        XCTAssertTrue(job.subtitle.contains("0 of 30"))
+        let before = job.progress.fractionCompleted
+        for chapter in chapters.suffix(10) {
+            batch.progress(chapter.attempt, received: 100, expected: 1_000_000)
+        }
+        await tracker.present(batch.snapshot, canStart: false)
+        XCTAssertGreaterThan(job.progress.fractionCompleted, before)
+        XCTAssertTrue(job.results.isEmpty)
+        await tracker.present(nil, canStart: false)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual(record["progressAdvances"] as? Int, 2)
+        XCTAssertEqual(record["measuredChapters"] as? Int, 30)
+        XCTAssertEqual(record["fractionCompleted"] as? Double, job.progress.fractionCompleted)
+        XCTAssertNotNil(record["secondsSinceAdvance"])
+
+        // The next batch may have a byte total from its first report.
+        let next = Job()
+        await tracker.present(snapshot(0, bytes: 25, expected: 100, batch: UUID()), canStart: true)
+        try XCTUnwrap(launches.last)(next)
+        XCTAssertEqual(next.progress.fractionCompleted, 0.25)
+        await tracker.present(nil, canStart: false)
+    }
+
     func testDelayedLaunchStillTracksSameBatch() async throws {
         let tracker = tracker(), job = Job()
         await tracker.present(snapshot(0), canStart: true)
