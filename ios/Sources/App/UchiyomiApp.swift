@@ -8,7 +8,13 @@ struct UchiyomiApp: App {
     @Environment(\.scenePhase) private var scenePhase
     init() {
         if NSClassFromString("XCTestCase") == nil {
-            BackgroundTransfers.shared.observeDownloads(DownloadLiveActivity.present)
+            BackgroundTransfers.shared.observeDownloads { snapshot, canStart in
+                if #available(iOS 26.0, *) {
+                    await DownloadTracking.shared.present(snapshot, canStart: canStart)
+                } else {
+                    await DownloadLiveActivity.present(snapshot, canStart: canStart)
+                }
+            }
         }
     }
 

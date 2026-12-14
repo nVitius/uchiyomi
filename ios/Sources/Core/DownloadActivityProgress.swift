@@ -104,7 +104,9 @@ final class DownloadActivityReporter {
             batch.updatedAt = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         }
         dirty = true
-        flush(canStart: (saved == nil || newWave) && !batch.chapters.isEmpty)
+        // Restoration can update an existing display, but only a new enqueue may
+        // start foreground work. In particular, a URLSession wake isn't a tap.
+        flush()
     }
 
     var hasPendingTransfers: Bool {

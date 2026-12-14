@@ -98,9 +98,11 @@ The reader checks up to 128 transfers per local status request on wrappers adver
 
 Several chapters can transfer at once, so received bytes can increase before the first chapter finishes. If **Offline** shows **Checking progress**, iOS may still be transferring files. Leave the batch in place and bring the app to the foreground to import completed chapters. For a batch already accepted by iOS, the reader continues checking the same transfers and falls back to individual status checks if a batch check fails.
 
-Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. When the server supplies all the file sizes, the bar shows the percentage of bytes received. Otherwise the bar appears after the first chapter finishes and tracks completed chapters.
+Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. The bar uses bytes when all file sizes are available and completed chapters otherwise.
 
-iOS can continue downloading while Uchiyomi is suspended. After 90 seconds without new progress, the Live Activity shows the time of the last update. Uchiyomi checks the other transfers when iOS delivers background session events. Open the app to refresh the counts and import transferred chapters into the offline library.
+On iOS 26 and later, a new download started in the foreground can show **Tracking downloads**. This uses Apple's [continued processing](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados) to check the background session about every five seconds while the reader is in the background. The system controls how often the display changes. Stopping tracking on the Lock Screen or having iOS end the task leaves the downloads running. Use the controls on **Offline** to manage the downloads themselves.
+
+On earlier iOS versions or when iOS declines the request, **Uchiyomi downloads** shows updates as iOS delivers them. For streamed chapters the bar appears after the first chapter finishes. After 90 seconds without new progress, the activity shows the time of the last update. Open Uchiyomi to refresh the counts and import transferred chapters into the offline library.
 
 The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.
 
