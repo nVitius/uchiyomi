@@ -21,6 +21,12 @@ enum NativeWebView {
             }
         }
     }
+    static func installGatewayCookie(_ policy: GatewayPolicy, in store: WKWebsiteDataStore) async {
+        let cookie = HTTPCookie(properties: [.name: policy.cookieName, .value: policy.token,
+            .domain: "localhost", .path: "/", HTTPCookiePropertyKey("HttpOnly"): "TRUE", HTTPCookiePropertyKey("SameSite"): "Strict"])!
+        await store.httpCookieStore.setCookie(cookie)
+    }
+
     static func make(profile: ServerProfile, policy: GatewayPolicy, appActions: NativeAppActionsBridge? = nil, navigation: NativeNavigationBridge? = nil, onReady: @escaping () -> Void = {}) async throws -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile.id)
@@ -34,9 +40,7 @@ enum NativeWebView {
         if let appActions { configuration.userContentController.add(appActions, name: "appActions") }
         if let navigation { configuration.userContentController.add(navigation, name: "navigation") }
         configuration.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let cookie = HTTPCookie(properties: [.name: policy.cookieName, .value: policy.token,
-            .domain: "localhost", .path: "/", HTTPCookiePropertyKey("HttpOnly"): "TRUE", HTTPCookiePropertyKey("SameSite"): "Strict"])!
-        await configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+        await installGatewayCookie(policy, in: configuration.websiteDataStore)
         let view = WKWebView(frame: .zero, configuration: configuration)
         appActions?.attach(view)
         navigation?.attach(view)
