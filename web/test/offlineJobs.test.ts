@@ -9,7 +9,9 @@ import { queueOfflineChapters, startOfflineWorker, retryOfflineJob, dismissOffli
 import { batchBytes, DownloadRates } from '../lib/offlineDownloadProgress';
 
 const reader = 'reader', series = 'series';
-const browser = Object.assign(new EventTarget(), { __UCHIYOMI_BACKGROUND_DOWNLOADS__: false });
+const browser = Object.assign(new EventTarget(), {
+  __UCHIYOMI_BACKGROUND_DOWNLOADS__: false, __UCHIYOMI_BATCH_TRANSFER_STATUS__: false,
+});
 const restore: (() => void)[] = [];
 function browserValue(object: object, key: string, value: unknown) {
   const prior = Object.getOwnPropertyDescriptor(object, key);
@@ -35,6 +37,7 @@ async function batches(): Promise<QueuedBatch[]> {
 beforeEach(async () => {
   setCurrentUser(reader);
   browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = false;
+  browser.__UCHIYOMI_BATCH_TRANSFER_STATUS__ = false;
   await queueOfflineChapters(reader, series, 'Series', []);
   const db = await openDB('uchiyomi-offline-jobs');
   try { await db.clear('jobs'); } finally { db.close(); }
@@ -132,6 +135,73 @@ test('native hands over the batch, keeps its handles across restarts and release
   await dismissOfflineJob(reader, job.id);
   assert.deepEqual(released.sort(), [...submitted.keys()].sort());
   assert.deepEqual(await batches(), []);
+});
+
+test('a single snapshot covers 88 transfers on each poll, including after relaunch', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = browser.__UCHIYOMI_BATCH_TRANSFER_STATUS__ = true;
+  const books = Array.from({ length: 88 }, (_, n) => 'snapshot-' + n);
+  await queueOfflineChapters(reader, series, 'Series', books);
+  const [{ chapters }] = await batches();
+  const handles = chapters.map(c => c.handle);
+  const submitted = new Set<string>();
+  let polls = 0, preflights = 0;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    assert.equal(init?.method, 'POST');
+    if (url.startsWith('/api/books/')) return Response.json({ path: '/api/offline-transfer', grant: 'test'.repeat(16) });
+    assert.equal(new Headers(init?.headers).get('X-Uchiyomi-Owner'), reader);
+    if (url === '/__uchiyomi/offline-transfer/status') {
+      assert.deepEqual(JSON.parse(String(init.body)), { handles });
+      if (!submitted.size) {
+        preflights++;
+        return Response.json(handles.map(() => null));
+      }
+      assert.equal(submitted.size, books.length);
+      polls++;
+      return Response.json(handles.map((_, i) => ({ state: 'transferring', received: polls * 100 + i, total: null })));
+    }
+    const handle = url.split('/').pop()!;
+    assert.ok(!submitted.has(handle));
+    submitted.add(handle);
+    return new Response(null, { status: 201 });
+  });
+  let stop = startOfflineWorker(reader);
+  t.after(() => stop());
+  const checked = async (round: number) => assert.deepEqual((await batches())[0].chapters.map(c => c.received),
+    books.map((_, i) => round * 100 + i));
+  await t.waitFor(() => checked(1), { timeout: 5000 });
+  stop();
+  stop = startOfflineWorker(reader);
+  await t.waitFor(() => checked(2), { timeout: 5000 });
+  assert.equal(preflights, 1);
+  assert.equal(polls, 2);
+});
+
+test('a partial status reply reconnects without resubmitting previously accepted handles', async t => {
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = browser.__UCHIYOMI_BATCH_TRANSFER_STATUS__ = true;
+  await queueOfflineChapters(reader, series, 'Series', Array.from({ length: 130 }, (_, i) => 'bounded-' + i));
+  const [{ chapters }] = await batches();
+  const handles = chapters.map(c => c.handle);
+  const requests: string[][] = [];
+  const channel = new BroadcastChannel('uchiyomi-offline-jobs');
+  let reconnecting = false;
+  channel.onmessage = ({ data }) => { if (data.detail?.state === 'reconnecting') reconnecting = true; };
+  t.after(() => channel.close());
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), '/__uchiyomi/offline-transfer/status', 'no grants or re-submissions');
+    const group = JSON.parse(String(init?.body)).handles as string[];
+    requests.push(group);
+    if (requests.length === 2) return Response.json([null]); // Two requested, only one returned.
+    return Response.json(group.map(() => ({ state: 'transferring', received: 7, total: 100 })));
+  });
+  const stop = startOfflineWorker(reader);
+  t.after(stop);
+  await t.waitFor(() => assert.ok(reconnecting));
+  assert.equal((await batches())[0].error, null);
+  browser.dispatchEvent(new Event('online'));
+  await t.waitFor(async () => assert.ok((await batches())[0].chapters.every(c => c.submitted && c.received === 7)), { timeout: 5000 });
+  const pair = [handles.slice(0, 128), handles.slice(128)];
+  assert.deepEqual(requests, [...pair, ...pair, ...pair], 'interrupted lookup, fresh lookup, first poll');
 });
 
 test('a rotating native poll keeps bytes from all chapters, including after relaunch', async t => {
@@ -459,9 +529,9 @@ async function retryStaged(t: TestContext, failure: 'quota' | 'corrupt') {
   assert.equal(await (await getPageBlob(book, 1, reader))?.text(), 'page');
 }
 
-test('a later ready chapter becomes readable while the first is transferring and survives retrying the first', async t => {
+test('a batched status can import a later ready chapter and keep it while retrying the first', async t => {
   browserValue(navigator, 'onLine', true);
-  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = true;
+  browser.__UCHIYOMI_BACKGROUND_DOWNLOADS__ = browser.__UCHIYOMI_BATCH_TRANSFER_STATUS__ = true;
   const first = 'not-ready', second = 'already-ready';
   const files = new Map([[first, await bundle(first)], [second, await bundle(second)]]);
   const handles = new Map<string, string>(), grants: string[] = [];
@@ -476,6 +546,16 @@ test('a later ready chapter becomes readable while the first is transferring and
     }
     const handle = url.pathname.split('/')[3];
     assert.ok(url.pathname.startsWith('/__uchiyomi/offline-transfer/'));
+    if (handle === 'status') {
+      const ids: string[] = JSON.parse(String(init?.body)).handles;
+      return Response.json(ids.map(id => {
+        const book = handles.get(id);
+        if (!book) return null;
+        const state = book === first ? firstState : 'ready';
+        const total = files.get(book)!.length;
+        return { state, received: state === 'ready' ? total : 0, total };
+      }));
+    }
     if (init?.method === 'POST') {
       const book = JSON.parse(String(init.body)).bookId;
       if (book === first && firstState === 'failed') firstState = 'ready';
@@ -486,14 +566,9 @@ test('a later ready chapter becomes readable while the first is transferring and
       handles.delete(handle);
       return new Response(null, { status: 204 });
     }
-    const book = handles.get(handle);
-    if (!book) return new Response(null, { status: 404 });
-    const data = files.get(book)!;
-    if (url.pathname.endsWith('/data')) {
-      return new Response(Uint8Array.from(data.subarray(Number(url.searchParams.get('offset')))));
-    }
-    const state = book === first ? firstState : 'ready';
-    return Response.json({ state, received: state === 'ready' ? data.length : 0, total: data.length });
+    assert.ok(url.pathname.endsWith('/data'));
+    const data = files.get(handles.get(handle)!)!;
+    return new Response(Uint8Array.from(data.subarray(Number(url.searchParams.get('offset')))));
   });
   await queueOfflineChapters(reader, series, 'Series', [first, second]);
   const stop = startOfflineWorker(reader);

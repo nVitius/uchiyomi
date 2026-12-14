@@ -3,7 +3,10 @@ import { useSyncExternalStore } from 'react';
 import { ApiError, getCurrentUser } from './api';
 import { serverReachableHint } from './desktop';
 import { clearOfflineAttempt, downloadChapter, flushOfflineDownloadReports, invalidateDownloadedSeries, isDownloaded } from './downloads';
-import { DeviceDownloaderUnavailable, InvalidChapterBundle, inspectTransfer, releaseTransfer, stagedChapter, submitTransfer, supportsBackgroundDownloads } from './offlineTransfer';
+import {
+  DeviceDownloaderUnavailable, InvalidChapterBundle, releaseTransfer, stagedChapter, submitTransfer,
+  supportsBackgroundDownloads, supportsBatchTransferStatus, transferStatusReader,
+} from './offlineTransfer';
 import { batchBytes, type ChapterBytes, DownloadRates } from './offlineDownloadProgress';
 
 export type OfflineFailure = 'storage' | 'network' | 'transfer' | 'device' | 'import';
@@ -12,6 +15,8 @@ type State = 'queued' | 'saving' | 'transferring' | 'preparing' | 'reconnecting'
 export interface OfflineJob {
   id: string; ownerId: string; seriesId: string; seriesTitle: string; bookIds: string[];
   saved: number; state: State; pagesDone: number; pagesTotal: number;
+  /** Unsaved chapters already accepted by the device. Absent for foreground-only downloads. */
+  submitted?: number;
   received: number; totalBytes: number | null; bytesPerSecond: number | null; error: OfflineFailure | null;
 }
 interface Chapter extends ChapterBytes {
@@ -50,6 +55,8 @@ type Detail = Pick<OfflineJob, 'state' | 'pagesDone' | 'pagesTotal' | 'received'
 function summary(batch: Batch, detail?: Detail): OfflineJob {
   return { id: batch.id, ownerId: batch.ownerId, seriesId: batch.seriesId, seriesTitle: batch.seriesTitle,
     bookIds: batch.chapters.map(c => c.bookId), saved: batch.chapters.filter(c => c.saved).length,
+    submitted: batch.foreground || batch.chapters.some(c => c.problem) ? undefined
+      : batch.chapters.filter(c => c.submitted && !c.saved).length,
     pagesDone: 0, pagesTotal: 0, ...batchBytes(batch.chapters), ...detail,
     bytesPerSecond: batch.error ? null : detail?.bytesPerSecond ?? null,
     state: batch.error ? 'failed' : detail?.state ?? 'queued', error: batch.error };
@@ -79,9 +86,11 @@ async function editFailed(ownerId: string, jobId: string, dismiss: boolean) {
     const row = await db.get('jobs', jobId);
     if (!row?.error || row.ownerId !== ownerId) return;
     requireOwner(ownerId);
-    for (const chapter of row.chapters.filter(c => !c.saved)) {
+    const remaining = row.chapters.filter(c => !c.saved);
+    const inspect = await transferStatusReader(ownerId, dismiss ? [] : remaining.filter(c => c.submitted).map(c => c.handle));
+    for (const chapter of remaining) {
       // Preserve healthy files and outstanding transfers on retry. Corrupt files need a new copy.
-      const status = chapter.submitted && !dismiss ? await inspectTransfer(ownerId, chapter.handle) : null;
+      const status = chapter.submitted && !dismiss ? await inspect(chapter.handle) : null;
       const keep = status && status.state !== 'failed' && chapter.problem !== 'corrupt';
       if (!keep) {
         await clearOfflineAttempt(chapter.bookId, ownerId, chapter.handle);
@@ -274,11 +283,12 @@ class Worker {
     if (!batch.foreground) {
       // Hand over every selected chapter before waiting for any transfer to finish.
       const waiting = batch.chapters.filter(c => !c.submitted && !c.saved && !c.problem);
+      const inspect = await transferStatusReader(owner, waiting.map(c => c.handle));
       for (let i = 0; i < waiting.length && !batch.foreground; i += 4) {
         if (!this.active) return;
         const outcomes = await Promise.allSettled(waiting.slice(i, i + 4).map(async c => {
           if (await isDownloaded(c.bookId, owner)) { c.saved = true; c.received = 0; return; }
-          if (!await inspectTransfer(owner, c.handle)) {
+          if (!await inspect(c.handle)) {
             await submitTransfer(owner, c.bookId, c.handle);
             rates.observe(c.handle, 0, performance.now());
           }
@@ -304,14 +314,15 @@ class Worker {
       }
     }
     const outstanding = batch.chapters.filter(c => !c.saved && !c.problem);
-    // Inspect a rotating window: iOS can finish chapters out of order. Avoid polling hundreds
-    // of handles each second while still importing the ones that finished first.
+    // Older wrappers require one request per handle. Rotate their window so chapters
+    // finishing out of order are still imported, without flooding the local gateway.
     let checking = outstanding;
-    if (!batch.foreground && outstanding.length > 16) {
+    if (!batch.foreground && !supportsBatchTransferStatus() && outstanding.length > 16) {
       const start = (this.pollFrom.get(batch.id) ?? 0) % outstanding.length;
       checking = [...outstanding.slice(start), ...outstanding.slice(0, start)].slice(0, 16);
       this.pollFrom.set(batch.id, start + checking.length);
     }
+    const inspect = await transferStatusReader(owner, batch.foreground ? [] : checking.map(c => c.handle));
     let pending = false;
     let bytesChanged = false;
     for (const c of checking) {
@@ -322,7 +333,7 @@ class Worker {
             progress('saving');
             await this.downloadForeground(batch.id, c, rates, (p, n) => progress('saving', p, n));
           } else {
-            const status = await inspectTransfer(owner, c.handle);
+            const status = await inspect(c.handle);
             if (!status || status.state === 'failed') throw new Error('Background transfer interrupted');
             const received = Math.max(c.received ?? 0, status.received);
             const expected = status.total ?? c.expected;

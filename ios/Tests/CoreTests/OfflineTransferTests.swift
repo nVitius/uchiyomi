@@ -59,6 +59,99 @@ struct OfflineTransferTests {
         return HTTPRequest(method: method, target: BackgroundTransfers.route + id.uuidString + suffix, headers: headers, body: body)
     }
 
+    private func batch(_ handles: [UUID], owner: String? = "reader") throws -> HTTPRequest {
+        let headers = owner.map { ["x-uchiyomi-owner": $0] } ?? [:]
+        return HTTPRequest(method: "POST", target: BackgroundTransfers.route + "status", headers: headers,
+                           body: try JSONEncoder().encode(["handles": handles]))
+    }
+
+    @Test func batchStatusPreservesOrderScopeAndMissingEntries() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PendingTransferProtocol.self]
+        let grants = FixtureGrants(), store = OfflineTransferStore(root: root)
+        let service = BackgroundTransfers(root: root, configuration: configuration, grants: grants)
+        let pending = UUID(), interrupted = job()
+        var ready = job()
+        ready.state = .ready
+        ready.bytes = 452
+        let foreign = OfflineTransferStore.Job(profile: profile.id, id: UUID(), attempt: UUID(), origin: profile.origin,
+                                                ownerId: "other", bookId: "chapter")
+        for item in [ready, interrupted, foreign] {
+            try store.save(item)
+            try grants.put("ticket", for: item)
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["ownerId": "reader", "bookId": "chapter", "grant": String(repeating: "a", count: 64)])
+        #expect(await service.respond(local(pending, method: "POST", body: body), profile: profile).status == 200)
+        let request = try batch([pending, ready.id, UUID(), interrupted.id, foreign.id, ready.id])
+        let result = await service.respond(request, profile: profile)
+        #expect(result.status == 200)
+        let items = try #require(JSONSerialization.jsonObject(with: result.body) as? [Any])
+        try #require(items.count == 6)
+        let first = try #require(items[0] as? [String: Any])
+        #expect(first["state"] as? String == "transferring")
+        #expect(first["received"] as? Int == 0)
+        #expect(first["total"] is NSNull)
+        for index in [1, 5] {
+            let entry = try #require(items[index] as? [String: Any])
+            #expect(entry["state"] as? String == "ready")
+            #expect(entry["total"] as? Int == 452)
+        }
+        #expect(items[2] is NSNull && items[4] is NSNull)
+        #expect((items[3] as? [String: Any])?["state"] as? String == "failed")
+        #expect(grants.grant(for: ready) == nil && grants.grant(for: interrupted) == nil)
+        #expect(grants.grant(for: foreign) == "ticket")
+        #expect(try store.read(profile.id, foreign.id)?.active == true)
+        let other = ServerProfile(id: UUID(), origin: profile.origin, port: 49162)
+        let changed = ServerProfile(id: profile.id, origin: URL(string: "https://other.example")!, port: profile.port)
+        for server in [other, changed] {
+            let denied = await service.respond(request, profile: server)
+            let hidden = try #require(JSONSerialization.jsonObject(with: denied.body) as? [NSNull])
+            #expect(hidden.count == items.count)
+        }
+        #expect(await service.respond(local(pending, method: "DELETE"), profile: profile).status == 204)
+    }
+
+    @Test func batchStatusRejectsUnscopedMalformedAndOversizedRequests() async throws {
+        let service = BackgroundTransfers(root: root, configuration: .ephemeral, grants: FixtureGrants())
+        let handles = (0..<128).map { _ in UUID() }
+        let allowed = try batch(handles), unsigned = try batch(handles, owner: nil), oversized = try batch(handles + [UUID()])
+        #expect(await service.respond(allowed, profile: profile).status == 200)
+        #expect(await service.respond(unsigned, profile: profile).status == 403)
+        #expect(await service.respond(oversized, profile: profile).status == 400)
+        let invalid = HTTPRequest(method: "POST", target: allowed.target, headers: allowed.headers,
+                                  body: Data(#"{"handles":["not-a-uuid"]}"#.utf8))
+        #expect(await service.respond(invalid, profile: profile).status == 400)
+        let get = HTTPRequest(method: "GET", target: allowed.target, headers: allowed.headers, body: allowed.body)
+        #expect(await service.respond(get, profile: profile).status == 405)
+    }
+
+    @Test func statusRechecksReleasedReplacedAndCompletedJobsAfterSnapshot() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OfflineTransferStore(root: root), grants = FixtureGrants()
+        let service = BackgroundTransfers(root: root, configuration: .ephemeral, grants: grants)
+        var released = job(), completed = job()
+        released.state = .ready
+        let replaced = job(), original = [released, replaced, completed]
+        for item in original { try store.save(item) }
+        // Simulate work on the serial delegate queue between requesting and receiving the task list.
+        try store.remove(released)
+        let replacement = OfflineTransferStore.Job(profile: profile.id, id: replaced.id, attempt: UUID(),
+                                                     origin: profile.origin, ownerId: "reader", bookId: replaced.bookId)
+        try store.save(replacement)
+        try grants.put("new", for: replacement)
+        completed.state = .ready
+        completed.bytes = 96
+        try store.save(completed)
+        let result = try service.statusResponse(original, batch: true, tasks: [])
+        let items = try #require(JSONSerialization.jsonObject(with: result.body) as? [Any])
+        try #require(items.count == 3)
+        #expect(items[0] is NSNull && items[1] is NSNull)
+        #expect((items[2] as? [String: Any])?["state"] as? String == "ready")
+        #expect(try store.read(profile.id, replacement.id)?.active == true)
+        #expect(grants.grant(for: replacement) == "new")
+    }
+
     @Test func stageReadAndRemoveOnTheOriginalProfileOnly() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = OfflineTransferStore(root: root), job = job()

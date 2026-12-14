@@ -10,10 +10,16 @@ struct OfflineTransferStore {
         let state: State
         let received: Int64
         let total: Int64?
-        func response() throws -> HTTPResponse {
-            let item: [String: Any] = ["state": state.rawValue, "received": received, "total": total as Any? ?? NSNull()]
-            return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
-                                body: try JSONSerialization.data(withJSONObject: item))
+        private var json: [String: Any] {
+            ["state": state.rawValue, "received": received, "total": total as Any? ?? NSNull()]
+        }
+        func response() throws -> HTTPResponse { try Self.encode(json) }
+        static func batchResponse(_ entries: [Progress?]) throws -> HTTPResponse {
+            try encode(entries.map { $0?.json as Any? ?? NSNull() })
+        }
+        private static func encode(_ item: Any) throws -> HTTPResponse {
+            HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
+                         body: try JSONSerialization.data(withJSONObject: item))
         }
     }
 
