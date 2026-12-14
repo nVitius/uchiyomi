@@ -299,7 +299,8 @@ test('the header counts chapters or volumes in the reader\'s words, one key to a
   assert.equal(bookCountText(1, true), '1 volume');
   assert.equal(bookCountText(7, true), '7 volumes');
   const page = code(read('app/series/page.tsx'));
-  assert.match(page, /series \? <>\{bookCountText\(series\.booksCount, mostlyVolumes\)\}<\/> : null,/, 'the header count is bare English again');
+  assert.match(page, /const headerCount = onDevice \? books\?\.content\.length : series\?\.booksCount;/, 'the device filter must count only saved chapters');
+  assert.match(page, /headerCount !== undefined \? <>\{bookCountText\(headerCount, mostlyVolumes\)\}<\/> : null,/, 'the header count is bare English again');
   assert.doesNotMatch(page, /mostlyVolumes \? 'volumes' : 'chapters'/, 'the header count is bare English again');
 });
 
