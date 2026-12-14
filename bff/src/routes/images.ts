@@ -860,16 +860,25 @@ async function versionedPage(abs: string, pageNo: number, fileVersion: string, s
 /** One reader per transfer. Recheck visibility and version before using an open archive for each page. */
 export function offlinePageReader(ctx: ViewCtx, id: string) {
   let book: { abs: string; version: string; source: ReturnType<typeof openChapterPages> } | undefined;
+  async function current(contentVersion?: string) {
+    const abs = await bookFileAbs(id, ctx);
+    if (!abs) throw Object.assign(new Error('chapter unavailable'), { statusCode: 404 });
+    const version = pageFileVersionOf(await stat(abs));
+    if ((contentVersion !== undefined && contentVersion !== version) ||
+        (book && (book.abs !== abs || book.version !== version)))
+      throw Object.assign(new Error('page_version_changed'), { statusCode: 409 });
+    return book ??= { abs, version, source: openChapterPages(abs) };
+  }
   return {
+    async pageSizes(first: BundlePage) {
+      if (!id.startsWith('b_')) return;
+      const { source } = await current(first.contentVersion);
+      return source.pageSizes?.();
+    },
     async read({ number, contentVersion }: BundlePage): Promise<Buffer> {
       if (!id.startsWith('b_')) return (await fetchUpstreamWithType(komga.bookPagePath(id, number))).buffer;
-      const abs = await bookFileAbs(id, ctx);
-      if (!abs) throw new Error('chapter unavailable');
-      const version = pageFileVersionOf(await stat(abs));
-      if ((contentVersion !== undefined && contentVersion !== version) ||
-          (book && (book.abs !== abs || book.version !== version))) throw new Error('page_version_changed');
-      book ??= { abs, version, source: openChapterPages(abs) };
-      const page = await versionedPage(abs, number, version, book.source);
+      const { abs, version, source } = await current(contentVersion);
+      const page = await versionedPage(abs, number, version, source);
       if (!page) throw new Error('page unavailable');
       return page.bytes;
     },

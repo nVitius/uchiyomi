@@ -225,7 +225,9 @@ test('background transfer matches the reader manifest, personal spread mark and 
   assert.match(issued.headers['cache-control'], /no-store/);
   const { path, grant } = issued.json();
   assert.equal(path, '/api/offline-transfer');
-  const transfer = () => app.inject({ method: 'GET', url: path, headers: { authorization: 'Basic ' + Buffer.from('offline:' + grant).toString('base64') } });
+  const transfer = () => app.inject({ method: 'GET', url: path, headers: {
+    authorization: 'Basic ' + Buffer.from('offline:' + grant).toString('base64'), 'accept-encoding': 'gzip',
+  } });
   const challenge = await app.inject({ method: 'GET', url: path, headers: auth });
   assert.equal(challenge.statusCode, 401);
   assert.equal(challenge.headers['www-authenticate'], 'Basic realm="Uchiyomi Offline Transfer"');
@@ -244,6 +246,8 @@ test('background transfer matches the reader manifest, personal spread mark and 
   assert.equal(downloaded.statusCode, 200);
   assert.match(downloaded.headers['cache-control'], /no-store/);
   const body: Buffer = downloaded.rawPayload;
+  assert.equal(downloaded.headers['content-length'], String(body.length));
+  assert.equal(downloaded.headers['content-encoding'], undefined);
   assert.equal(body.toString('ascii', 0, 4), 'UYO1');
   let offset = 4;
   function nextFrame(): Buffer {

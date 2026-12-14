@@ -102,7 +102,9 @@ Start a chapter or series download in the app. Once the reader hands chapters to
 
 On iOS 26 and later, a new download started in the foreground can show **Tracking downloads**. This uses Apple's [continued processing](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados) to check the background session about every five seconds while the reader is in the background. The system controls how often the display changes. Stopping tracking on the Lock Screen or having iOS end the task leaves the downloads running. Use the controls on **Offline** to manage the downloads themselves.
 
-On earlier iOS versions or when iOS declines the request, **Uchiyomi downloads** shows updates as iOS delivers them. For streamed chapters the bar appears after the first chapter finishes. After 90 seconds without new progress, the activity shows the time of the last update. Open Uchiyomi to refresh the counts and import transferred chapters into the offline library.
+For CBZ and ZIP chapters, the server uses the archive directory to send the exact transfer size in `Content-Length`. This lets iOS show byte progress before a chapter finishes once it has the sizes for the whole batch. If a server or proxy omits a length, or a chapter format needs to be rendered on demand, the bar uses completed chapters instead.
+
+On earlier iOS versions or when iOS declines the request, **Uchiyomi downloads** shows updates as iOS delivers them. After 90 seconds without new progress, the activity shows the time of the last update. Open Uchiyomi to refresh the counts and import transferred chapters into the offline library.
 
 The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.
 
