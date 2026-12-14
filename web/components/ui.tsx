@@ -232,6 +232,7 @@ export function Img({
   imgClassName = '',
   fallbackSrc,
   eager = false,
+  instantIfReady = false,
 }: {
   src: string;
   alt: string;
@@ -252,20 +253,37 @@ export function Img({
    */
   fallbackSrc?: string;
   eager?: boolean;
+  /** Show a cover that was ready at mount or shortly after it without replaying the sharpen-in. */
+  instantIfReady?: boolean;
 }) {
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [fellBack, setFellBack] = useState(false);
+  const [result, setResult] = useState<{ src: string; state: 'loaded' | 'instant' | 'failed' }>();
+  const [fallbackFor, setFallbackFor] = useState<string>();
+  const fellBack = fallbackFor === src;
   const reduced = useReduceEffects();
-  const error = failed || !src; // no src at all is the same broken tile as a src that 404s
   // A cover changed on this device (#242, lib/coverBust.ts) is fetched again, not read from the browser's day-long copy.
   // Read as the card renders, never subscribed to: a card drawn after the change has it, and the series page and the
   // editor follow the art version. A store subscription in every Img of a Library grid was the price of re-drawing the
   // few cards on screen at the moment of a change.
   const shown = withCoverBust(fellBack && fallbackSrc ? fallbackSrc : src);
+  const state = result?.src === shown ? result.state : undefined;
+  const loaded = state === 'loaded' || state === 'instant';
+  const error = state === 'failed' || !src;
+  // A cache hit can already be decoded at commit, or the native gateway can deliver it a frame or two
+  // later. Only time this image node. No cache of visited URLs, extra requests or timers for lazy cards.
+  const mountedAt = useRef(0);
+  const checkReady = useCallback((image: HTMLImageElement | null) => {
+    if (!image) return;
+    mountedAt.current = performance.now();
+    if (image.complete && image.naturalWidth > 0) setResult({ src: shown, state: 'instant' });
+  }, [shown]);
+  const onLoad = () => {
+    if (loaded) return;
+    const instant = instantIfReady && performance.now() - mountedAt.current < 50;
+    setResult({ src: shown, state: instant ? 'instant' : 'loaded' });
+  };
   const setError = () => {
-    if (fallbackSrc && !fellBack && fallbackSrc !== src) { setFellBack(true); return; }
-    setFailed(true);
+    if (fallbackSrc && !fellBack && fallbackSrc !== src) { setFallbackFor(src); return; }
+    setResult({ src: shown, state: 'failed' });
   };
   // `relative` is only applied when the caller has not chosen a position of their own.
   //
@@ -288,16 +306,18 @@ export function Img({
       ) : (
         // eslint-disable-next-line @next/next/no-img-element
         <img
+          key={shown}
+          ref={instantIfReady ? checkReady : undefined}
           src={shown}
           alt={alt}
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
-          onLoad={() => setLoaded(true)}
+          onLoad={onLoad}
           onError={setError}
           // Under Reduce effects (#71) a cover simply appears. The sharpen-in animates `filter`, which is
           // repainted every frame of its 700 ms on the main thread -- in Firefox in particular -- and while
           // a grid scrolls, covers land continuously, so there is always one in flight.
-          className={`h-full w-full object-cover ${imgClassName} ${reduced
+          className={`h-full w-full object-cover ${imgClassName} ${reduced || state === 'instant'
             ? (loaded ? 'opacity-100' : 'opacity-0')
             : `transition-all duration-700 ease-out ${loaded ? 'scale-100 opacity-100 blur-none' : 'scale-105 opacity-0 blur-md'}`}`}
         />
