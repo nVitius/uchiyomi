@@ -3,9 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDB } from 'idb';
 import { setCurrentUser } from '../lib/api';
-import { deviceReaderHref, deviceSeries, readingShelf } from '../lib/deviceLibrary';
+import { deviceReaderHref, deviceSeries, deviceMatches, DEVICE_SORT_GROUPS } from '../lib/deviceLibrary';
 import { getOfflineChapter, noteOfflineProgress, rememberOfflineCover, type OfflineChapter } from '../lib/downloads';
-import { deviceLibraryHref, DEVICE_LIBRARY } from '../lib/libraryView';
+import { deviceLibraryHref, deviceOnly, DEVICE_LIBRARY } from '../lib/libraryView';
 
 const owner = 'alice';
 function chapter(seriesId: string, number: string, partial: Partial<OfflineChapter> = {}): OfflineChapter {
@@ -34,7 +34,15 @@ test('device groups keep editions apart and order both chapters and progress fro
   assert.equal(series[0].cover.number, '1');
   assert.equal(series[0].resume?.bookId, 'A-2');
   assert.equal(deviceSeries(saved, owner, true)[0].resume?.bookId, 'A-2');
-  assert.deepEqual(readingShelf(series).map(s => s.id), ['D', 'A']);
+  const ids = (sort: string, dir: 'asc' | 'desc', query = '') => deviceMatches(series, query, sort, dir).map(s => s.id);
+  assert.deepEqual(ids('read', 'desc'), ['C', 'D', 'A', 'B']);
+  assert.deepEqual(ids('read', 'asc'), ['A', 'D', 'C', 'B'], 'undated series stay last');
+  assert.deepEqual(ids('az', 'desc', 'edition a'), ['A', 'B']);
+  assert.deepEqual(ids('unread', 'asc'), ['C', 'B', 'D', 'A']);
+  assert.deepEqual(ids('chapters', 'desc'), ['A', 'B', 'C', 'D']);
+  assert.deepEqual(ids('az', 'asc', 'no match'), []);
+  assert.deepEqual(series.map(s => s.id), ['A', 'B', 'C', 'D'], 'sorting must not mutate the saved collection');
+  assert.deepEqual(DEVICE_SORT_GROUPS.flatMap(g => g.sorts.map(s => s.key)), ['read', 'chapters', 'unread', 'az']);
   assert.deepEqual(deviceSeries(saved, 'other', true), []);
 });
 
@@ -42,8 +50,19 @@ test('links preserve local navigation and keep search text and opaque IDs distin
   assert.equal(deviceLibraryHref(), DEVICE_LIBRARY);
   const detail = new URL(deviceLibraryHref('a/b & c', 'café + bars'), 'https://example.test');
   assert.equal(detail.pathname, '/library/');
-  assert.deepEqual(Object.fromEntries(detail.searchParams), { view: 'device', series: 'a/b & c', q: 'café + bars' });
+  assert.deepEqual(Object.fromEntries(detail.searchParams), { device: '1', series: 'a/b & c', q: 'café + bars' });
   assert.equal(deviceReaderHref('a#1'), '/reader/?book=a%231&from=device');
+});
+
+test('filtering preserves the Series query and does not take over server Downloads', () => {
+  const filtered = new URL(deviceLibraryHref(undefined, undefined, 'view=downloads&folder=old&q=books&sort=read&dir=asc&lib=1'), 'https://example.test');
+  assert.equal(deviceOnly(filtered.searchParams), true);
+  assert.deepEqual(Object.fromEntries(filtered.searchParams), { device: '1', q: 'books', sort: 'read', dir: 'asc', lib: '1' });
+  assert.equal(deviceOnly(new URLSearchParams('view=device&series=old')), true);
+  assert.equal(deviceOnly(new URLSearchParams('view=downloads&device=1')), false);
+  assert.equal(deviceOnly(new URLSearchParams('device=0')), false);
+  const cleared = new URL(deviceLibraryHref(undefined, '', 'series=old&q=books'), 'https://example.test');
+  assert.equal(cleared.search, '?device=1');
 });
 
 test('a local thumbnail follows the chapter owner and cannot revive deleted copies or undo progress', async t => {

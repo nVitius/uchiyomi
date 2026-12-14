@@ -1,7 +1,7 @@
 ## 1. Device Library
 
-- [x] 1.1 Add a device collection using the existing Library layout, title search and account-scoped local chapters.
-- [x] 1.2 Add artwork fallback, optional saved thumbnails, series details, progress and Continue.
+- [x] 1.1 Filter Library → Series using the shared cards, toolbar, search, supported sorts and account-scoped local chapters.
+- [x] 1.2 Add artwork fallback, optional saved thumbnails, filtered series details, progress and Continue.
 - [x] 1.3 Preserve local reader navigation, the Offline manager and their direct URLs.
 
 ## 2. Offline entry

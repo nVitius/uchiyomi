@@ -66,7 +66,7 @@ test('the Library header has the import for admins, beside where Add lives', () 
   // Reintroduce the header without it: "the Library has no import entry for admins" fails. A double-quoted JSX href, and
   // never in admin/page.tsx or SourcesPanel.tsx, whose one door importBatch.test.ts counts.
   const lib = code(read('app/library/page.tsx'));
-  const header = slice(lib, '<header className="safe-top sticky top-0 z-30', '{(mayDownload || !isDesktop()) && <ViewSwitch');
+  const header = slice(lib, '<header className="safe-top sticky top-0 z-30', '{mayDownload && <ViewSwitch');
   const doors = [...header.matchAll(/\{isAdmin && \(\s*<Link href="\/admin\/import\/" data-library-import ([^>]*)>/g)].map((m) => m[1]);
   assert.equal(doors.length, 2, 'the Library has no import entry for admins');
   assert.match(doors[0], /className="btn-key hidden lg:inline-flex"/, 'the wide screen does not get the labelled key');

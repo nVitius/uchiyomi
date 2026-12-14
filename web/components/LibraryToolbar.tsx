@@ -20,8 +20,8 @@ import type { LibraryLayout } from '@/lib/libraryLayout';
  * The search is the page's own `/api/series/search` `query`, debounced, and in the URL as `q` -- a real <input>, so the
  * app's type-to-search leaves it alone (lib/typeToSearch.ts isTypingTarget). Escape empties it, then leaves it.
  */
-export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSortSheet, layout, onLayout, filterCount, onFilters,
-  selecting, onSelecting, onSelectAll, onSurprise, adult, className = '' }: {
+export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSortSheet, layout, onLayout, filterCount = 0, onFilters,
+  selecting, onSelecting, onSelectAll, onSurprise, adult, device, groups = SORT_GROUPS, className = '' }: {
   q: string;
   onSearch: (q: string) => void;
   active: LibrarySort;
@@ -40,28 +40,31 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
   layout: LibraryLayout;
   onLayout: (layout: LibraryLayout) => void;
   /** How many filters are on, for the phone's Filters key: the panel is a sheet there, a sidebar from lg up. */
-  filterCount: number;
-  onFilters: () => void;
-  selecting: boolean;
-  onSelecting: () => void;
-  onSelectAll: () => void;
-  onSurprise: () => void;
+  filterCount?: number;
+  onFilters?: () => void;
+  selecting?: boolean;
+  onSelecting?: () => void;
+  onSelectAll?: () => void;
+  onSurprise?: () => void;
   /** The 18+ reveal, as the page renders it (a session switch, not a filter: Clear all cannot clear it). */
   adult?: ReactNode;
+  device?: ReactNode;
+  groups?: typeof SORT_GROUPS;
   className?: string;
 }) {
   return (
-    <div data-library-toolbar className={`flex flex-wrap items-center gap-2 ${className}`}>
+    <div data-library-toolbar className={`flex flex-wrap items-center gap-2 max-[360px]:[&>.chip]:px-2 max-[360px]:[&>.chip]:text-xs ${className}`}>
       <SearchField q={q} onSearch={onSearch} />
-      <SortKey active={active} dir={dir} onSort={onSort} onDir={onDir} onSheet={onSortSheet} />
+      <SortKey groups={groups} active={active} dir={dir} onSort={onSort} onDir={onDir} onSheet={onSortSheet} />
       {/* A phone's second row: the search and the order are what a thumb wants first. From lg up, one row. */}
       <span aria-hidden className="h-0 basis-full lg:hidden" />
       {/* On a wide screen the panel is open beside the grid, so this key would open a sheet duplicating what is visible
           two inches to the left. */}
-      <button type="button" onClick={onFilters} aria-haspopup="dialog"
+      {onFilters && <button type="button" onClick={onFilters} aria-haspopup="dialog"
         className={`btn-key h-9 xl:hidden ${filterCount ? 'btn-key-accent' : ''}`}>
         <IcFilter aria-hidden width={15} height={15} />{tr('Filters')}{filterCount > 0 ? ` · ${filterCount}` : ''}
-      </button>
+      </button>}
+      {device}
       {adult}
       <div data-library-layout={layout} className="ms-auto">
         <LayoutPicker layout={layout} onLayout={onLayout} />
@@ -71,12 +74,12 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
           beside it makes visible. Scroll further, tap again. */}
       {selecting && <button type="button" onClick={onSelectAll} className="btn-key h-9">{tr('Select all')}</button>}
       {/* A mode, not a filter. */}
-      <button type="button" onClick={onSelecting} className={`btn-key h-9 ${selecting ? 'btn-key-accent' : ''}`}>
+      {onSelecting && <button type="button" onClick={onSelecting} className={`btn-key h-9 ${selecting ? 'btn-key-accent' : ''}`}>
         {selecting ? tr('Done') : tr('Select')}
-      </button>
+      </button>}
       {/* One series, at random: the honest version of a shuffled shelf (lib/librarySort.ts says why there is none). Not
           while choosing: it leaves the page. */}
-      {!selecting && (
+      {!selecting && onSurprise && (
         <button type="button" onClick={onSurprise} title={tr('Surprise me')} aria-label={tr('Surprise me')} className="btn-key h-9 w-9 px-0">
           <IcSparkle width={17} height={17} />
         </button>
@@ -157,7 +160,8 @@ export function SearchField({ q, onSearch }: { q: string; onSearch: (q: string) 
  * page's sheet, the same with the switch pinned under the orders. Picking the order already in force changes nothing
  * (its direction stays); picking another starts it in its own natural direction.
  */
-function SortKey({ active, dir, onSort, onDir, onSheet }: {
+function SortKey({ groups, active, dir, onSort, onDir, onSheet }: {
+  groups: typeof SORT_GROUPS;
   active: LibrarySort; dir: SortDir; onSort: (key: string) => void; onDir: (dir: SortDir) => void; onSheet: () => void;
 }) {
   const wide = useWideViewport();
@@ -165,7 +169,7 @@ function SortKey({ active, dir, onSort, onDir, onSheet }: {
   const pickSort = (key: string) => { if (key !== active.key) onSort(key); };
   const pickDir = (d: SortDir) => { if (d !== dir) onDir(d); };
   const items = (): MenuItem[] => [
-    ...SORT_GROUPS.flatMap((g) => g.sorts.map((s, i): MenuItem => ({
+    ...groups.flatMap((g) => g.sorts.map((s, i): MenuItem => ({
       label: tr(s.label), heading: i === 0 ? tr(g.label) : undefined, checked: s.key === active.key, hook: `sort-${s.key}`,
       onSelect: () => pickSort(s.key),
     }))),
@@ -200,7 +204,8 @@ function SortKey({ active, dir, onSort, onDir, onSheet }: {
  * beside its Filters sheet (LibraryToolbar's `onSortSheet` says why). A pick of an order closes it; the switch flips in
  * place, as a switch does.
  */
-export function LibrarySortSheet({ active, dir, onSort, onDir, onClose }: {
+export function LibrarySortSheet({ groups = SORT_GROUPS, active, dir, onSort, onDir, onClose }: {
+  groups?: typeof SORT_GROUPS;
   active: LibrarySort; dir: SortDir; onSort: (key: string) => void; onDir: (dir: SortDir) => void; onClose: () => void;
 }) {
   const pickSort = (key: string) => { onClose(); if (key !== active.key) onSort(key); };
@@ -216,7 +221,7 @@ export function LibrarySortSheet({ active, dir, onSort, onDir, onClose }: {
         </div>
       }>
       <div data-library-sort-sheet className="space-y-4 pb-2">
-        {SORT_GROUPS.map((g) => (
+        {groups.map((g) => (
           <SheetGroup key={g.label} title={tr(g.label)}>
             {g.sorts.map((s) => (
               <SheetChoice key={s.key} on={s.key === active.key} hook={`sort-${s.key}`} onPick={() => pickSort(s.key)}>{tr(s.label)}</SheetChoice>

@@ -34,6 +34,7 @@ import { followBulkNewest, BULK_NEWEST_POLL_MS, type BulkNewestStatus } from '@/
 import { useLayer } from '@/lib/layers';
 import { useReduceEffects } from '@/lib/effects';
 import { isDesktop } from '@/lib/desktop';
+import { DeviceFilter } from '@/components/DeviceFilter';
 import { DeviceLibrary, useDeviceView } from '@/components/DeviceLibrary';
 import { readView, type LibraryView } from '@/lib/libraryView';
 import { kickDownloads, useDownloadsRing } from '@/lib/useServerDownloads';
@@ -630,7 +631,7 @@ function LibraryInner() {
             )}
           </div>
         </div>
-        {(mayDownload || !isDesktop()) && <ViewSwitch view={view} onView={(v) => setParam('view', v === 'series' ? '' : v)} />}
+        {mayDownload && <ViewSwitch view={view} onView={(v) => setParam('view', v === 'series' ? '' : v)} />}
         {series && <>
         {/* How many there are, or match: the order is the toolbar's Sort key now, which says it on its face. Dimmed while
             the count is the shelf being replaced. */}
@@ -648,6 +649,7 @@ function LibraryInner() {
           selecting={selecting} onSelecting={() => { setSelecting((v) => !v); setPicked(new Set()); anchor.current = null; }}
           onSelectAll={() => setPicked(new Set(items.map((s) => s.id)))}
           onSurprise={surprise}
+          device={!isDesktop() && <DeviceFilter onToggle={() => setParam('device', '1')} />}
           adult={<AdultToggle alsoWhen={adultFilter} />}
           className="mt-3 lg:sticky lg:top-[var(--topbar-h)] lg:z-20 lg:mt-4 lg:border-b lg:border-ink-800/60 lg:bg-ink-950/80 lg:py-3 lg:backdrop-blur-xl"
         />
@@ -998,16 +1000,13 @@ function LibraryInner() {
  * A switch, not a navigation: it replaces the URL (the page's one `setParam`), so Back leaves the Library
  * rather than walking back through the tabs. The underline slides only when motion is welcome.
  */
-type LibraryTab = LibraryView | 'device';
-
-function ViewSwitch({ view, onView }: { view: LibraryTab; onView: (v: LibraryTab) => void }) {
+function ViewSwitch({ view, onView }: { view: LibraryView; onView: (v: LibraryView) => void }) {
   const { user } = useAuth();
   const ring = useDownloadsRing();
   const plain = useReduceEffects();
   const still = useReducedMotion();
-  const tabs: [LibraryTab, string][] = [['series', tr('Series')]];
+  const tabs: [LibraryView, string][] = [['series', tr('Series')]];
   if (canDownload(user)) tabs.push(['downloads', tr('Downloads')]);
-  if (!isDesktop()) tabs.push(['device', tr('On this device')]);
   return (
     <div role="tablist" aria-label={tr('Library')} className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2 border-b border-ink-800/80 sm:gap-x-6">
       {tabs.map(([v, label]) => {
@@ -1037,11 +1036,11 @@ function ViewSwitch({ view, onView }: { view: LibraryTab; onView: (v: LibraryTab
 // Keep the server-backed Library unmounted when its data cannot be fetched. An
 // installed app can reach this page directly without ever visiting Library online.
 function LibraryEntry() {
-  const { offline, show, ownerId, switchTab } = useDeviceView();
+  const { offline, show, ownerId, mayDownload, switchTab } = useDeviceView();
   if (!show) return <LibraryInner />;
   if (!ownerId) return null;
   return <DeviceLibrary key={ownerId} ownerId={ownerId} offline={offline}>
-    {!offline && <ViewSwitch view="device" onView={switchTab} />}
+    {mayDownload && <ViewSwitch view="series" onView={switchTab} />}
   </DeviceLibrary>;
 }
 

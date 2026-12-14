@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Browse saved copies in Library
-Library SHALL offer an On this device collection on clients supporting local downloads and SHALL keep server Downloads permission-gated.
+Library SHALL offer an On this device filter within Series on clients supporting local downloads and SHALL keep server Downloads permission-gated.
 
 #### Scenario: A reader filters saved series
 - **WHEN** a signed-in reader selects On this device and types a title
@@ -20,9 +20,15 @@ A device series SHALL show saved chapters in the reader's preferred display orde
 - **THEN** Continue opens its saved page and chapter navigation uses the local sequence
 - **AND** opening the series from the reader leads to its device detail
 
-#### Scenario: A reader returns to the collection
-- **WHEN** the reader has unfinished saved series
-- **THEN** Keep reading presents the most recently read ones first
+#### Scenario: A reader opens a filtered series
+- **WHEN** the reader opens a series with On this device enabled
+- **THEN** the chapter list, Continue and Next use only saved chapters
+- **AND** the reader may turn the filter off while online to see the full chapter list
+
+#### Scenario: A reader returns to the full catalog
+- **WHEN** the reader disables On this device
+- **THEN** title search, layout and the previous server-only filters remain available
+- **AND** the Downloads tab continues to represent server downloads
 
 ### Requirement: Enter Library automatically offline
 A cold offline launch with a valid saved identity SHALL open the local collection. Existing direct reader and download manager links SHALL remain usable offline.

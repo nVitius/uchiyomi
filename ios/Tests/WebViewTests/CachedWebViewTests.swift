@@ -141,7 +141,7 @@ final class CachedWebViewTests: XCTestCase {
             // Cold launches enter through Home. The real frontend must reach the device library
             // itself when the upstream is unavailable and the saved identity is valid.
             web!.load(URLRequest(url: profile.localOrigin))
-            try await waitFor(web!, "location.pathname === '/library/' && new URL(location.href).searchParams.get('view') === 'device' && document.body.innerText.includes('Offline fixture')")
+            try await waitFor(web!, "location.pathname === '/library/' && new URL(location.href).searchParams.get('device') === '1' && document.body.innerText.includes('Offline fixture')")
             let registrations = try await web!.callAsyncJavaScript("return (await navigator.serviceWorker.getRegistrations()).length", arguments: [:], in: nil, contentWorld: .page) as? Int
             XCTAssertEqual(registrations, 0, "The native host registered a service worker")
             // Both reader routes/chunks have never been visited. The upstream port refuses connections.

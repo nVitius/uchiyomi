@@ -1,3 +1,4 @@
+import { SORT_GROUPS, type SortDir } from './librarySort';
 import type { OfflineChapter } from './downloads';
 import { offlineContinue, orderOfflineChapters } from './offlineReading';
 
@@ -33,9 +34,24 @@ export function deviceSeries(chapters: readonly OfflineChapter[], owner: string,
   }).sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
 }
 
-export function readingShelf(series: readonly DeviceSeries[]): DeviceSeries[] {
-  return series.filter(s => s.lastRead > 0 && s.unread && s.resume)
-    .sort((a, b) => b.lastRead - a.lastRead);
+// Only offer orders the saved chapter records can actually answer.
+export const DEVICE_SORT_GROUPS = SORT_GROUPS.map(group => ({
+  ...group, sorts: group.sorts.filter(s => ['az', 'read', 'unread', 'chapters'].includes(s.key)),
+})).filter(group => group.sorts.length);
+
+export function deviceMatches(series: readonly DeviceSeries[], query: string, sort: string, dir: SortDir): DeviceSeries[] {
+  const q = query.trim().toLocaleLowerCase();
+  const matches = series.filter(s => s.title.toLocaleLowerCase().includes(q));
+  const direction = dir === 'asc' ? 1 : -1;
+  const titles = new Intl.Collator(undefined, { numeric: true });
+  return matches.sort((a, b) => {
+    if (sort === 'read' && (!a.lastRead || !b.lastRead)) return b.lastRead - a.lastRead;
+    const delta = sort === 'chapters' ? a.chapters.length - b.chapters.length
+      : sort === 'unread' ? a.unread - b.unread
+      : sort === 'read' ? a.lastRead - b.lastRead
+      : titles.compare(a.title, b.title);
+    return delta * direction || titles.compare(a.title, b.title);
+  });
 }
 
 export function deviceReaderHref(bookId: string): string {
