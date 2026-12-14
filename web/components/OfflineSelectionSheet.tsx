@@ -36,7 +36,7 @@ function ChapterChecklist({ books, ascending, saved, queued, picked, onToggle }:
       <label className="relative flex shrink-0 items-center gap-2 pb-2">
         <IcSearch width={16} height={16} aria-hidden className="pointer-events-none absolute start-3 text-fog-400" />
         <input type="search" aria-label={tr('Filter chapters')} placeholder={tr('Filter chapters')}
-          value={filter} className="field h-11 w-full ps-10 text-base" onChange={event => {
+          value={filter} className="field h-11 max-w-none ps-10 text-base" onChange={event => {
             setFilter(event.target.value);
             list.current?.scrollTo(0, 0);
           }} />
@@ -77,6 +77,7 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
   const [saving, setSaving] = useState(false);
   const [manual, setManual] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const initialFocus = useRef<HTMLInputElement>(null);
   const switchButton = useRef<HTMLButtonElement>(null);
   const switchView = () => {
     setManual(!manual);
@@ -109,7 +110,7 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
   };
 
   return (
-    <Sheet expanded={manual} title={manual ? tr('Choose chapters') : tr('Save offline')} overBottomNav
+    <Sheet initialFocus={initialFocus} expanded={manual} title={manual ? tr('Choose chapters') : tr('Save offline')} overBottomNav
       subtitle={<span className="truncate">{title}</span>} onClose={onClose}
       lead={manual && <button ref={switchButton} type="button" aria-label={tr('Back')} onClick={switchView} disabled={saving}
         className="btn-key size-11 shrink-0"><IcChevronLeft width={18} height={18} aria-hidden className="rtl:rotate-180" /></button>}
@@ -137,7 +138,7 @@ export function OfflineSelectionSheet({ title, books, ascending, reading, saved,
             {choices.map(([value, label]) => (
               <label key={value} className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border p-3 text-sm font-medium ${range === value
                 ? 'border-accent/50 bg-accent-soft text-accent' : 'border-ink-700 bg-ink-800/60 text-fog-200'}`}>
-                <input type="radio" name="offline-range" value={value} checked={range === value}
+                <input ref={range === value ? initialFocus : undefined} type="radio" name="offline-range" value={value} checked={range === value}
                   className="shrink-0 accent-accent" onChange={() => {
                     setRange(value);
                     if (!valid) setDraft(String(initial.count));
