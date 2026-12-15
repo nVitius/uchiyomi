@@ -4,7 +4,7 @@ import { usesNativeCache } from './native';
 import { serverReachableHint } from './desktop';
 import { api, apiResponse, ApiError, getCurrentUser, img } from './api';
 import { orderOfflineChapters } from './offlineReading';
-import { DownloadManifest } from './types';
+import type { DownloadManifest, OfflineSeriesMetadata } from './types';
 import { deviceId } from './device';
 
 const DB_NAME = 'yomi-offline';
@@ -24,6 +24,11 @@ const DB_NAME = 'yomi-offline';
 const VERSION = 2;
 
 export interface OfflineChapter {
+  /** Optional on pre-existing copies and downloads from older servers. */
+  seriesMetadata?: OfflineSeriesMetadata;
+  scanlator?: string;
+  releaseDate?: string;
+  chapterTitle?: string;
   /** Optional device Library thumbnail, shared by the saved chapters of the series. */
   cover?: Blob;
   /** `${userId}:${bookId}` — the primary key, and the whole point of v2. */
@@ -300,6 +305,41 @@ async function updateChapter(owner: string, bookId: string, change: (current: Of
   }
 }
 
+/** Keep metadata on each copy so deleting any one chapter still leaves the series usable.
+ * Only touch changed records, in short transactions that leave room for progress and saves. */
+export async function rememberSeriesMetadata(
+  owner: string, updates: readonly { chapter: OfflineChapter; metadata: OfflineSeriesMetadata }[], signal: AbortSignal,
+): Promise<boolean> {
+  if (!updates.length || signal.aborted || !sameActor(owner)) return false;
+  const d = await db();
+  let changed = false;
+  for (let start = 0; start < updates.length; start += 64) {
+    assertActor(owner);
+    signal.throwIfAborted();
+    const tx = d.transaction('chapters', 'readwrite');
+    try {
+      for (const { chapter, metadata } of updates.slice(start, start + 64)) {
+        const current: OfflineChapter | undefined = await tx.store.get(chapterKey(chapter.bookId, owner));
+        assertActor(owner);
+        signal.throwIfAborted();
+        // An old reply must never recreate a removed copy, overwrite another refresh or undo a page turn.
+        if (!current || chapter.userId !== owner || current.userId !== owner || current.seriesId !== chapter.seriesId ||
+            current.savedAt !== chapter.savedAt || JSON.stringify(current.seriesMetadata) !== JSON.stringify(chapter.seriesMetadata)) continue;
+        await tx.store.put({ ...current, seriesMetadata: metadata });
+        changed = true;
+      }
+      assertActor(owner);
+      signal.throwIfAborted();
+      await tx.done;
+    } catch (error) {
+      try { tx.abort(); } catch { /* already finished */ }
+      await tx.done.catch(() => {});
+      throw error;
+    }
+  }
+  return changed;
+}
+
 /**
  * Keep one thumbnail alongside a saved chapter while browsing this device online. Removing the
  * chapter frees the image too. Never recreate a deleted copy or overwrite more recent progress.
@@ -573,6 +613,10 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
     bookId,
     seriesId: manifest.seriesId,
     seriesTitle: manifest.seriesTitle,
+    seriesMetadata: manifest.seriesMetadata,
+    scanlator: manifest.scanlator,
+    releaseDate: manifest.releaseDate,
+    chapterTitle: manifest.chapterTitle,
     title: manifest.title,
     number: manifest.number,
     numberSort: manifest.numberSort,
@@ -601,6 +645,11 @@ async function saveChapter(bookId: string, actor: string, onProgress: PageProgre
       const current: OfflineChapter | undefined = await chapters.get(meta.key);
       assertActor(actor);
       if (current) for (const id of storedPageKeys(current)) await pages.delete(id);
+      // A transfer staged before an upgrade can lack the metadata now saved for this series.
+      if (current?.userId === actor && current.seriesId === meta.seriesId) {
+        meta.seriesMetadata ??= current.seriesMetadata;
+        if (current.cover) meta.cover = current.cover;
+      }
       // Reading may have continued while the replacement was downloading.
       const progress = manifest.readProgress;
       const at = Date.parse(progress?.lastModified ?? '');

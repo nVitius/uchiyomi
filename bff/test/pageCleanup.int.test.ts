@@ -214,7 +214,8 @@ test('series scopes override source rules and can return to the source default',
 test('background transfer matches the reader manifest, personal spread mark and each rendered page', { skip }, async () => {
   const { issueRefreshToken, revokeRefreshToken, validateRefreshToken, resumeHead } = await import('../src/lib/auth');
   const refresh = await issueRefreshToken(adminId, { via: 'password' });
-  const url = `/api/books/${A}/offline-transfer`;
+  // A transfer requested with Show 18+ still stores the same default classification as a regular save.
+  const url = `/api/books/${A}/offline-transfer?adult=1`;
   const mint = (headers: Record<string, string>) => app.inject({ method: 'POST', url, headers });
   const auth = { ...admin, cookie: `yomi_rt=${refresh}` };
 
@@ -236,6 +237,7 @@ test('background transfer matches the reader manifest, personal spread mark and 
   assert.equal((await change('remove', [2], preview.revision)).statusCode, 200);
   await q('INSERT INTO spread_marks (user_id,book_id,page,mark,pages) VALUES ($1,$2,3,$3,3)', [adminId, A, 'split']);
   const expected = (await app.inject({ method: 'GET', url: `/api/books/${A}/download-manifest`, headers: admin })).json();
+  assert.equal(typeof expected.seriesMetadata.adult, 'boolean');
   assert.equal(expected.pages[1].removed, true);
   assert.equal(expected.pages[2].mark, 'split');
   const current = await validateRefreshToken(refresh);

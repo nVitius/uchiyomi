@@ -46,11 +46,29 @@ test('device groups keep editions apart and order both chapters and progress fro
   assert.deepEqual(deviceSeries(saved, 'other', true), []);
 });
 
+test('the device shelf filters by the saved server decision and the local reveal before search and count', () => {
+  const items = deviceSeries([
+    chapter('A', '1', { seriesMetadata: { adult: true, adultConfigured: true } }),
+    chapter('B', '1', { seriesMetadata: { adult: true, adultHiding: false } }),
+    chapter('C', '1'),
+    chapter('D', '1', { seriesMetadata: { adult: false, ageRating: 18 } }),
+    chapter('E', '1', { seriesMetadata: { adult: true, adultConfigured: false } }),
+  ], owner, true);
+  const ids = (show: boolean, q = '') => deviceMatches(items, q, 'az', 'asc', show).map(s => s.id);
+  assert.deepEqual(ids(false), ['B', 'C', 'D']);
+  assert.deepEqual(ids(true), ['A', 'B', 'C', 'D']);
+  assert.deepEqual(ids(false, 'edition a'), []);
+  assert.deepEqual(ids(true, 'edition a'), ['A']);
+  assert.equal(deviceMatches(items, '', 'az', 'asc').length, 3);
+});
+
 test('links preserve local navigation and keep search text and opaque IDs distinct', () => {
   assert.equal(deviceLibraryHref(), DEVICE_LIBRARY);
   const detail = new URL(deviceLibraryHref('a/b & c', 'café + bars'), 'https://example.test');
-  assert.equal(detail.pathname, '/library/');
-  assert.deepEqual(Object.fromEntries(detail.searchParams), { device: '1', series: 'a/b & c', q: 'café + bars' });
+  assert.equal(detail.pathname, '/series/');
+  assert.equal(detail.searchParams.get('id'), 'a/b & c');
+  assert.equal(detail.searchParams.get('device'), '1');
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(detail.searchParams.get('returnTo')!)), { device: '1', q: 'café + bars' });
   assert.equal(deviceReaderHref('a#1'), '/reader/?book=a%231&from=device');
 });
 

@@ -53,7 +53,7 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
   groups?: typeof SORT_GROUPS;
   className?: string;
 }) {
-  // The other collection remounts the toolbar. Carry over even the last keystrokes before the debounce fires.
+  // Preserve the latest keystrokes even if the filter changes before the debounce fires.
   const search = useRef<HTMLInputElement>(null);
   return (
     <div data-library-toolbar className={`flex flex-wrap items-center gap-2 max-[360px]:[&>.chip]:px-2 max-[360px]:[&>.chip]:text-xs ${className}`}>
@@ -63,8 +63,9 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
       <span aria-hidden className="h-0 basis-full lg:hidden" />
       {/* On a wide screen the panel is open beside the grid, so this key would open a sheet duplicating what is visible
           two inches to the left. */}
-      {onFilters && <button type="button" onClick={onFilters} aria-haspopup="dialog"
-        className={`btn-key h-9 xl:hidden ${filterCount ? 'btn-key-accent' : ''}`}>
+      {(onFilters || device?.active) && <button type="button" onClick={onFilters} aria-haspopup="dialog"
+        disabled={device?.active} data-library-filters
+        className={`btn-key h-9 ${device?.offline ? '' : 'xl:hidden'} ${filterCount ? 'btn-key-accent' : ''}`}>
         <IcFilter aria-hidden width={15} height={15} />{tr('Filters')}{filterCount > 0 ? ` · ${filterCount}` : ''}
       </button>}
       {device && <DeviceFilter active={device.active} offline={device.offline}
@@ -78,13 +79,13 @@ export function LibraryToolbar({ q, onSearch, active, dir, onSort, onDir, onSort
           beside it makes visible. Scroll further, tap again. */}
       {selecting && <button type="button" onClick={onSelectAll} className="btn-key h-9">{tr('Select all')}</button>}
       {/* A mode, not a filter. */}
-      {onSelecting && <button type="button" onClick={onSelecting} className={`btn-key h-9 ${selecting ? 'btn-key-accent' : ''}`}>
+      {onSelecting && <button type="button" disabled={device?.active} onClick={onSelecting} className={`btn-key h-9 ${selecting ? 'btn-key-accent' : ''}`}>
         {selecting ? tr('Done') : tr('Select')}
       </button>}
       {/* One series, at random: the honest version of a shuffled shelf (lib/librarySort.ts says why there is none). Not
           while choosing: it leaves the page. */}
       {!selecting && onSurprise && (
-        <button type="button" onClick={onSurprise} title={tr('Surprise me')} aria-label={tr('Surprise me')} className="btn-key h-9 w-9 px-0">
+        <button type="button" disabled={device?.active} onClick={onSurprise} title={tr('Surprise me')} aria-label={tr('Surprise me')} className="btn-key h-9 w-9 px-0">
           <IcSparkle width={17} height={17} />
         </button>
       )}
@@ -192,7 +193,7 @@ function SortKey({ groups, active, dir, onSort, onDir, onSheet }: {
       <button type="button" data-library-sort={active.key} data-sort-dir={dir}
         onClick={(e) => (wide ? menu.openFrom(e.currentTarget) : onSheet())}
         aria-haspopup={wide ? 'menu' : 'dialog'} aria-expanded={wide ? menu.open : undefined} aria-label={said} title={said}
-        className="btn-key h-9 min-w-0 max-w-full">
+        className="btn-key h-9 min-w-[7.25rem] max-w-full">
         <IcSort aria-hidden width={15} height={15} className={`shrink-0 ${reversed ? '-scale-y-100' : ''}`} />
         <span className="min-w-0 truncate">{tr(active.label)}</span>
         <IcChevronRight aria-hidden width={13} height={13} className="shrink-0 rotate-90 text-fog-500" />

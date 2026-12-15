@@ -55,3 +55,17 @@ test('the local preview bounds how many chapter images are needed on startup', (
   assert.equal(added.length, 12);
   assert.equal(added[0].book.seriesId, '29');
 });
+
+test('offline Home uses the Library reveal for both shelves and mixed legacy saves', () => {
+  const seriesMetadata = { adult: true, adultConfigured: true, adultHiding: true };
+  const items = [
+    chapter('A', '1', { seriesMetadata }),
+    chapter('A', '2', { lastPage: 3, lastPageAt: 8 }),
+    chapter('B', '1', { seriesMetadata }),
+    chapter('C', '2', { seriesMetadata: { ...seriesMetadata, adultConfigured: false } }),
+  ];
+  assert.deepEqual(offlineHomeRails(items, 'reader'), { reading: [], added: [] });
+  const shown = offlineHomeRails(items, 'reader', true);
+  assert.deepEqual(shown.reading.map(card => card.book.id), ['A2']);
+  assert.deepEqual(shown.added.map(card => card.book.id), ['B1']);
+});

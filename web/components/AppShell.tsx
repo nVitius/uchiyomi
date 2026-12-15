@@ -31,7 +31,6 @@ import { useServerDownloads } from '@/lib/useServerDownloads';
 import { IncognitoBanner, useIncognito } from './IncognitoBanner';
 import { AdultBanner } from './AdultToggle';
 import { usePrefetchSeriesOnClick } from '@/lib/seriesPrefetch';
-import { deviceLibraryHref, deviceOnly } from '@/lib/libraryView';
 import { scrollMemory } from '@/lib/scrollMemory';
 import { acknowledgeNativeAppControls } from '@/lib/native';
 import { useNativeNavigationLayout, usesSideNavigation } from '@/lib/nativeLayout';
@@ -99,11 +98,9 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   }, [status, path]);
 
   useEffect(() => {
-    if (status !== 'offline' || path === '/' || path.startsWith('/library') || path.startsWith('/downloads') || path.startsWith('/reader')) return;
-    const params = new URLSearchParams(window.location.search);
-    const savedSeries = path.startsWith('/series') && deviceOnly(params) && params.get('id');
-    if (savedSeries) router.replace(deviceLibraryHref(savedSeries));
-    else router.replace('/');
+    if (status !== 'offline' || path === '/' || path.startsWith('/library') || path.startsWith('/downloads') ||
+        path.startsWith('/reader') || path.startsWith('/series')) return;
+    router.replace('/');
   }, [status, path, router]);
   // THE poller for what the server is fetching (lib/useServerDownloads.ts): the Library ring, Library ->
   // Downloads, the series band and Discover all read what this one asks, at the pace its answer sets. Here,
@@ -176,8 +173,8 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   const immersive = path.startsWith('/reader');
   if (immersive) return <>{children}</>;
 
-  // Library dispatches to its device view before mounting server-backed queries.
-  if (status === 'offline' && path !== '/' && !path.startsWith('/downloads') && !path.startsWith('/library')) return <OfflineLanding />;
+  // Home, Library and Series all have local views that can open without server queries.
+  if (status === 'offline' && path !== '/' && !path.startsWith('/downloads') && !path.startsWith('/library') && !path.startsWith('/series')) return <OfflineLanding />;
 
   return (
     <>

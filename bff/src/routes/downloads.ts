@@ -5,12 +5,22 @@ import { marksFor } from '../lib/spreadMarks';
 import { z } from 'zod';
 import { q, one } from '../lib/db';
 import { content } from '../lib/backend';
-import { viewCtxFor, type ViewCtx, hideAdult } from '../lib/visibility';
+import { viewCtxFor, type ViewCtx } from '../lib/visibility';
 import { authenticate, userIdOf, roleOf, REFRESH_COOKIE, validateRefreshToken, withoutCredential } from '../lib/auth';
 
 import { issueTransferGrant, readTransferGrant, chapterStream } from '../lib/offlineTransfer';
 import { offlinePageReader } from './images';
 import { clientZone } from '../lib/clientAddr';
+
+type DownloadSeries = Awaited<ReturnType<typeof content.offlineSeries>>[number];
+
+function seriesMetadata(series: DownloadSeries, ctx: ViewCtx) {
+  const { author, status, summary, genres, publisher, ageRating } = series.metadata;
+  return {
+    author, status, summary, genres, publisher, ageRating,
+    adult: series.adult, adultConfigured: series.adultConfigured, adultHiding: ctx.hideAdultLibraries,
+  };
+}
 
 async function downloadableBook(ctx: ViewCtx, id: string, reply: FastifyReply) {
   const book = await content.book(ctx, id).catch(() => null);
@@ -28,16 +38,17 @@ async function downloadableBook(ctx: ViewCtx, id: string, reply: FastifyReply) {
 // Both the browser and the background transfer carry the reader's page versions, placeholder
 // metadata, reading direction and personal spread marks in the same manifest.
 async function downloadManifest(ctx: ViewCtx, ownerId: string, id: string, book: any) {
-  const [pages, readProgress, series] = await Promise.all([
+  const [pages, readProgress, [series]] = await Promise.all([
     content.bookPages(ctx, id),
     // A backend book can carry a shared account's progress. Only copy this viewer's own row.
     one<{ page: number; completed: boolean; lastModified: Date }>(
       'SELECT page, completed, updated_at AS "lastModified" FROM read_progress WHERE user_id = $1 AND book_id = $2',
       [ownerId, id],
     ),
-    book.seriesId ? content.series(ctx, book.seriesId).catch(() => null) : Promise.resolve(null),
+    book.seriesId ? content.offlineSeries(ctx, [book.seriesId]).catch(() => []) : [],
   ]);
   const readingDirection = series?.metadata?.readingDirection ?? 'WEBTOON';
+  const numberSort = book.metadata?.numberSort ?? book.number;
 
   // ⚠️ The junk flags ride along with the download. Without this a downloaded chapter reads differently
   // from the same chapter online -- the reader consults its offline copy BEFORE any server call, so the
@@ -78,9 +89,13 @@ async function downloadManifest(ctx: ViewCtx, ownerId: string, id: string, book:
     bookId: id,
     seriesId: book.seriesId,
     seriesTitle: book.seriesTitle ?? series?.metadata?.title ?? '',
+    seriesMetadata: series ? seriesMetadata(series, ctx) : undefined,
     title: book.metadata?.title ?? book.name,
     number: book.metadata?.number ?? book.number,
-    numberSort: book.metadata?.numberSort,
+    numberSort: Number.isFinite(numberSort) ? numberSort : undefined,
+    scanlator: book.scanlator ?? undefined,
+    releaseDate: book.metadata?.releaseDate ?? undefined,
+    chapterTitle: book.chapterName ?? undefined,
     readProgress: readProgress ?? undefined,
     pageCount: mapped.length,
     readingDirection,
@@ -133,7 +148,8 @@ export default async function downloadRoutes(app: FastifyInstance) {
       [grant.sessionId, grant.ownerId]);
     if (!session || (withoutCredential(session.via) && clientZone(req) !== 'local'))
       return challenge();
-    const ctx = await viewCtxFor(grant.ownerId, session.role, { hideAdult: grant.hideAdult });
+    // Older grants could capture a temporary reveal. Store the server's default policy instead.
+    const ctx = await viewCtxFor(grant.ownerId, session.role, { hideAdult: true });
     const book = await downloadableBook(ctx, grant.bookId, reply);
     if (!book) return reply;
     const manifest = { ...await downloadManifest(ctx, grant.ownerId, grant.bookId, book), ownerId: grant.ownerId };
@@ -149,10 +165,21 @@ async function authenticatedDownloads(app: FastifyInstance) {
   // Same shape as catalog.ts: resolve the viewer once, and let the handlers read it. Without this the
   // manifest reached the raw Komga client, which is not the backend anyone runs -- see below.
   app.addHook('preHandler', async (req) => {
-    (req as any).viewCtx = await viewCtxFor(userIdOf(req), roleOf(req), { hideAdult: hideAdult(req) });
+    // Keep saved ratings independent of the current tab's Show 18+ switch.
+    (req as any).viewCtx = await viewCtxFor(userIdOf(req), roleOf(req), { hideAdult: true });
   });
 
   const vc = (req: any): ViewCtx => req.viewCtx as ViewCtx;
+
+  // Refresh local metadata, including copies saved before the manifest carried these fields.
+  // Missing and inaccessible IDs have the same result. No server-side download record is required.
+  app.post('/api/downloads/series-metadata', async (req, reply) => {
+    const body = z.object({ seriesIds: z.array(z.string().min(1).max(128)).min(1).max(100) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid_series_ids' });
+    const ctx = vc(req);
+    const rows = await content.offlineSeries(ctx, [...new Set(body.data.seriesIds)]);
+    return { series: rows.map(row => ({ seriesId: row.id, ...seriesMetadata(row, ctx) })) };
+  });
 
   app.get('/api/books/:id/download-manifest', async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -176,7 +203,7 @@ async function authenticatedDownloads(app: FastifyInstance) {
     if (!handoff.success) return reply.code(400).send({ error: 'bad_request' });
     const book = await downloadableBook(vc(req), id, reply);
     if (!book) return reply;
-    const grant = issueTransferGrant({ bookId: id, ownerId, sessionId: session.sessionId, hideAdult: hideAdult(req) }, session.expiresAt);
+    const grant = issueTransferGrant({ bookId: id, ownerId, sessionId: session.sessionId, hideAdult: true }, session.expiresAt);
     if (handoff.data?.deviceId) {
       // The completed chapter may first be opened without a connection. Record its reference
       // now for server-side rescans, without downgrading an existing complete copy on a retry.

@@ -4164,12 +4164,18 @@ complete chapter; syncing again after the server heals it replaces the placehold
 
 In **Library → Series**, turn on **On this device** to see series with at least one saved chapter.
 Search by title, use the same grid or list layout and sort by title, recent reading, chapter count
-or unread count. Counts and progress refer to saved chapters. Server-only filters and orders are
-available again when you turn off **On this device**.
+or unread count. Counts and progress refer to saved chapters. **Filters** stays in place but is
+disabled until you turn off **On this device**. Your server filters are preserved.
+
+**Show 18+** works offline using the server's last saved classification for each series. Open
+Library while connected to refresh older downloads without fetching the pages again. Copies
+without a saved classification stay visible until the server supplies one.
 
 Open a filtered series to see its saved chapters. The same switch beside **Chapters** lets you
 show the full list while connected. **Continue** and **Next** follow the saved reading sequence
-while the filter is on. Missing covers can use a page from a saved chapter.
+while the filter is on. When offline, you can still use the Series page to change the order,
+browse chapters and resume reading. Actions that need the server are disabled. Missing covers
+can use a page from a saved chapter.
 
 **Manage downloads** opens **Offline**, where you can sync or remove copies. **Library → Downloads**
 still shows what the server is fetching.

@@ -10,6 +10,8 @@ const owner = 'reader', book = 'chapter', series = 'series';
 
 function manifest() {
   return { ownerId: owner, bookId: book, seriesId: series, seriesTitle: 'A series', title: 'Chapter 1', number: '1',
+    numberSort: 1.5, chapterTitle: 'Homecoming', scanlator: 'Example', releaseDate: '2026-12-01',
+    seriesMetadata: { author: 'Author', adult: true, adultConfigured: true, adultHiding: true },
     readingDirection: 'RIGHT_TO_LEFT', pageCount: 2, totalBytes: 11,
     pages: [{ number: 1, width: 400, height: 600, contentVersion: 'first' }, { number: 2, width: 400, height: 600, junk: true }] };
 }
@@ -100,6 +102,11 @@ test('imports a staged chapter offline and keeps its complete copy after truncat
     return downloadChapter(book, undefined, owner, staged);
   };
   const saved = await ingest();
+  assert.deepEqual(saved.seriesMetadata, manifest().seriesMetadata);
+  assert.equal(saved.numberSort, 1.5);
+  assert.equal(saved.chapterTitle, 'Homecoming');
+  assert.equal(saved.scanlator, 'Example');
+  assert.equal(saved.releaseDate, '2026-12-01');
   assert.ok(paths.length > 1);
   assert.equal(saved.pages[0].contentVersion, 'first');
   assert.equal(saved.pages[1].junk, true);

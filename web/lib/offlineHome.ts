@@ -1,9 +1,7 @@
 import { continueChoice } from './continueLabel';
+import { savedSeriesMetadata, savedSeriesVisible } from './deviceLibrary';
 import type { OfflineChapter } from './downloads';
 import type { Book } from './types';
-
-// Later download manifests can carry the server's sort key alongside the printed chapter number.
-type SavedChapter = OfflineChapter & { numberSort?: number };
 
 export interface SavedCard {
   book: Book;
@@ -11,8 +9,8 @@ export interface SavedCard {
 }
 
 /** Home uses the same resume rules as a series, limited to copies the signed-in reader can open. */
-export function offlineHomeRails(chapters: readonly SavedChapter[], ownerId: string) {
-  const groups = new Map<string, SavedChapter[]>();
+export function offlineHomeRails(chapters: readonly OfflineChapter[], ownerId: string, adultShown = false) {
+  const groups = new Map<string, OfflineChapter[]>();
   for (const chapter of chapters) {
     if (chapter.userId !== ownerId || chapter.pageCount < 1) continue;
     const group = groups.get(chapter.seriesId);
@@ -22,6 +20,7 @@ export function offlineHomeRails(chapters: readonly SavedChapter[], ownerId: str
   const reading: (SavedCard & { at: number })[] = [];
   const added: (SavedCard & { at: number })[] = [];
   for (const group of groups.values()) {
+    if (!savedSeriesVisible(savedSeriesMetadata(group), adultShown)) continue;
     // Some older saves have a display number only. Keep ranges and decimals in the subtitle.
     const books = group.map((c): Book => ({
       id: c.bookId, seriesId: c.seriesId, seriesTitle: c.seriesTitle, name: c.title,
