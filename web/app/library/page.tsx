@@ -310,8 +310,8 @@ function LibraryInner({ device }: { device: DeviceView | null }) {
   // immediately, even if the library scan takes a while or is rate limited.
   const [coverRefresh, setCoverRefresh] = useState(0);
   const onRefresh = async () => {
-    if (device) return device.refresh();
     setCoverRefresh(n => n + 1);
+    if (device) return device.refresh();
     await triggerRefresh();
     await new Promise((r) => setTimeout(r, 1500));
     qc.invalidateQueries({ queryKey: ['library'] });
@@ -760,7 +760,7 @@ function LibraryInner({ device }: { device: DeviceView | null }) {
           `isolate`: the tiles' badges and the veil below stay under the sticky toolbar, whatever their z-index. */}
       {series && <>
       <div data-library-grid data-layout={layout} aria-busy={refreshing || undefined} className={`relative isolate ${gridClass(layout)}`}>
-        {device ? <DeviceCards view={device} layout={layout} /> : <>
+        {device ? <DeviceCards view={device} layout={layout} coverRefresh={coverRefresh} /> : <>
         {/* While a new order, filter or search loads, the shelf it replaces stays, under a veil, with a line running
             along its top -- standing still under reduced motion or Reduce effects. */}
         <div aria-hidden className={`pointer-events-none absolute inset-0 z-30 bg-ink-950/45 ${refreshing ? 'opacity-100' : 'opacity-0'} ${calm ? '' : 'transition-opacity duration-300'}`} />
