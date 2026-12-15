@@ -4162,18 +4162,23 @@ A partial chapter is saved offline with the same page positions as the server co
 and retry caption remain visible offline, so a missing page is never mistaken for a shorter,
 complete chapter; syncing again after the server heals it replaces the placeholder.
 
-**Library → On this device** shows the series you’ve saved on this device. Search by title, choose the same
-grid or list layout you use online, or pick up a series under **Keep reading**. Tap a cover to see saved
-chapters and your progress. **Continue** uses your saved position. Only chapters on this device appear in
-the local reading sequence. A saved page stands in for a cover when the thumbnail is unavailable.
+In **Library → Series**, turn on **On this device** to see series with at least one saved chapter.
+Search by title, use the same grid or list layout and sort by title, recent reading, chapter count
+or unread count. Counts and progress refer to saved chapters. Server-only filters and orders are
+available again when you turn off **On this device**.
 
-**Manage downloads** opens the **Offline** tab, where you can sync or remove copies. To browse saved
-series again, choose **Library** in the main navigation. While online, select **On this device** there.
-**Library → Downloads** still shows what the server is fetching.
+Open a filtered series to see its saved chapters. The same switch beside **Chapters** lets you
+show the full list while connected. **Continue** and **Next** follow the saved reading sequence
+while the filter is on. Missing covers can use a page from a saved chapter.
 
-**Opening the app without a connection** takes you straight to **Library → On this device** while your saved
-login is valid. The banner names the account in use. Server features stay dimmed until you reconnect. Once
-you’re back online your reading progress syncs and you can switch to **Series** to browse the full Library.
+**Manage downloads** opens **Offline**, where you can sync or remove copies. **Library → Downloads**
+still shows what the server is fetching.
+
+**Opening the app without a connection** shows Home with the saved account named in the banner.
+**Keep reading** resumes an unfinished chapter or opens the next chapter saved on this device.
+**Recently added** shows other saved series. Use **Open your downloads** to see all your copies.
+When you reconnect, the regular Home shelves return and your reading progress syncs.
+When you open Library offline, **On this device** stays on until you turn it off after reconnecting.
 
 Private responses cannot enter the browser’s implicit caches, including an older worker’s image cache during an upgrade. Explicit offline downloads remain available only to their owner.
 

@@ -12,7 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, img,getCurrentUser } from '@/lib/api';
 import { Book, EditionRow, Ghost, Listing, Page, Series, VersionCopy, Versions } from '@/lib/types';
 import { bookCountText, chapterLabel, chapterName, isVolumeName, languageName, relativeTime, relativeTimeShort } from '@/lib/format';
-import { listDownloads, deleteDownload } from '@/lib/downloads';
+import { listDownloads, deleteDownload, noteOfflineProgress } from '@/lib/downloads';
 import { queueOfflineChapters, useOfflineJobs } from '@/lib/offlineJobs';
 import { OfflineSelectionSheet } from '@/components/OfflineSelectionSheet';
 import { offlineSavedCount } from '@/components/OfflineJobProgress';
@@ -62,9 +62,13 @@ import { ChapterVersionsSheet } from '@/components/ChapterVersionsSheet';
 import { HiddenChaptersDialog } from '@/components/HiddenChapters';
 import { CoverPickerSheet } from '@/components/CoverPickerSheet';
 import { CompareCopiesDialog } from '@/components/CompareCopiesDialog';
+import { DeviceFilter } from '@/components/DeviceFilter';
 import { GroupAvatar } from '@/components/GroupAvatar';
 import { supplyLine } from '@/lib/supplyLine';
-import { isDesktop } from '@/lib/desktop';
+import { isDesktop, serverReachableHint } from '@/lib/desktop';
+import { deviceReaderHref } from '@/lib/deviceLibrary';
+import { deviceLibraryHref } from '@/lib/libraryView';
+import { seriesDeviceFilter } from '@/lib/seriesDeviceFilter';
 import { useContextMenu } from '@/components/ContextMenu';
 import { useLayer, useLayers } from '@/lib/layers';
 import { kickDownloads, useServerDownloads } from '@/lib/useServerDownloads';
@@ -791,7 +795,9 @@ function EditionChips({ editions, onAdd, className = '' }: { editions: EditionRo
 }
 
 function SeriesInner() {
-  const id = useSearchParams().get('id') || '';
+  const params = useSearchParams();
+  const id = params.get('id') || '';
+  const onDevice = params.get('device') === '1' && !isDesktop();
   const wantCh = chParam(useSearchParams().get('ch'));
   // Health's Open on a numbering finding (#116, lib/healthLinks.ts numberingHref): the plan, open on arrival.
   const wantPlan = useSearchParams().get('numbering') === 'review';
@@ -823,12 +829,13 @@ function SeriesInner() {
   const offlineTotal = seriesJobs.reduce((n, job) => n + job.bookIds.length, 0);
   const currentChapter = seriesJobs.find(job => (job.state === 'saving' || job.state === 'preparing') && job.pagesTotal > 0);
   const pageProgress = currentChapter ? tr('{done}/{total} pages', { done: currentChapter.pagesDone, total: currentChapter.pagesTotal }) : '';
-  const { data: savedBookIds, refetch: refreshDownloaded } = useQuery({
+  const { data: savedChapters, refetch: refreshDownloaded } = useQuery({
     queryKey: ['series-offline-chapters', ownerId, id],
-    enabled: !!ownerId && !!id && !isDesktop(), networkMode: 'always',
-    queryFn: async () => (await listDownloads(ownerId)).filter(chapter => chapter.seriesId === id).map(chapter => chapter.bookId),
+    enabled: !!ownerId && !!id && !isDesktop(), networkMode: 'always', staleTime: 0,
+    queryFn: async () => (await listDownloads(ownerId)).filter(chapter => chapter.seriesId === id)
+      .map(({ bookId, lastPage, lastPageAt, lastCompleted }) => ({ bookId, lastPage, lastPageAt, lastCompleted })),
   });
-  const downloaded = useMemo(() => new Set(savedBookIds), [savedBookIds]);
+  const downloaded = useMemo(() => new Set(savedChapters?.map(chapter => chapter.bookId)), [savedChapters]);
   const [choosingOffline, setChoosingOffline] = useState(false);
   useEffect(() => { setChoosingOffline(false); }, [id, ownerId]);
   const [showSummary, setShowSummary] = useState(false);
@@ -921,16 +928,30 @@ function SeriesInner() {
     if (everything) setFoldedRuns(flip); else setExpandedRuns(flip);
     if (hiding) setPickedGhosts((p) => { const n = new Set(p); for (const key of keys) n.delete(key); return n; });
   };
-  useEffect(() => { setSelecting(false); setPickedBooks(new Set()); setPickedGhosts(new Set()); setShowAll(false); setExpandedRuns(new Set()); setFoldedRuns(new Set()); setChapterSheet(null); }, [id, asc]);
+  useEffect(() => { setSelecting(false); setPickedBooks(new Set()); setPickedGhosts(new Set()); setShowAll(false); setExpandedRuns(new Set()); setFoldedRuns(new Set()); setChapterSheet(null); }, [id, asc, onDevice]);
 
   // The same two queries lib/seriesPrefetch.ts asks for at the click that opens this page, so the page usually mounts on
   // them rather than on its placeholders.
-  const { data: series, refetch: refetchTitleArt } = useQuery({ ...seriesQuery(id), enabled: !!id });
+  const { data: series, refetch: refetchTitleArt, isError: seriesError } = useQuery({ ...seriesQuery(id), enabled: !!id });
   // A computer's layout (lg and up): the banner hero with the title logo, the More menu. Under it the cover is the hero
   // and no logo is shown (v0.102.2), so a phone does not poll for one either.
   const wide = useWideViewport();
   useTitleArtPolling(id, series ? [series] : [], refetchTitleArt, authStatus !== 'offline' && wide);
-  const { data: books } = useQuery({ ...seriesBooksQuery(id), enabled: !!id });
+  const { data: catalog, isError: booksError } = useQuery({ ...seriesBooksQuery(id), enabled: !!id });
+  const books = useMemo(() => onDevice
+    ? seriesDeviceFilter(catalog, savedChapters)
+    : catalog, [catalog, onDevice, savedChapters]);
+  // A saved copy may outlive its server entry. The local detail can still open it.
+  useEffect(() => {
+    if (!onDevice || !id || !ownerId) return;
+    const local = () => router.replace(deviceLibraryHref(id));
+    if (authStatus === 'offline' || seriesError || booksError || !serverReachableHint() || books === null) {
+      local();
+      return;
+    }
+    window.addEventListener('offline', local);
+    return () => window.removeEventListener('offline', local);
+  }, [onDevice, id, ownerId, authStatus, seriesError, booksError, books, router]);
   // v0.87.0: which chapters have talk, and how much (GET /api/series/:id/comments); nothing while `on` is false, and never
   // asked on Uchiyomi Desktop, where the route does not exist. v0.90.0: nor by an account that switched Comments and
   // reactions off (lib/comments.ts talkWantedOf).
@@ -1051,7 +1072,7 @@ function SeriesInner() {
   // Numbers with a chapter row here: the sheet's chapter chips are solid for these, and a ghost on one of
   // them is a stale listing's, never a row (mergeRows applies the same rule; this keeps the filter's count
   // honest too). A file holding a range holds every number in it (heldBy, v0.55.2).
-  const allBooks = useMemo(() => books?.content ?? [], [books]);
+  const allBooks = useMemo(() => catalog?.content ?? [], [catalog]);
   const haveNumbers = useMemo(() => heldBy(allBooks), [allBooks]);
   // The whole numbers the series holds something at, for a covered row's caption (GhostRow `wholeHere`): each of a
   // range's too (wholesHeld).
@@ -1065,10 +1086,11 @@ function SeriesInner() {
   // chapter rows and joins the ghosts (chapterRows.ts ghostOfDeleted) -- unless this device saved a copy, which keeps
   // it a chapter you can open. The dedupe above still counts it, so a listed ghost on its number is not drawn twice.
   const asGhost = useCallback((b: Book) => listing?.deletedAsGhosts === true && deliberatelyDeleted(b) && !downloaded.has(b.id), [listing?.deletedAsGhosts, downloaded]);
-  const visibleBooks = useMemo(() => withoutBlockedDeleted(allBooks, listing?.blockedDeletedBookIds ?? [], downloaded), [allBooks, listing?.blockedDeletedBookIds, downloaded]);
+  const visibleBooks = useMemo(() => onDevice ? books?.content ?? []
+    : withoutBlockedDeleted(allBooks, listing?.blockedDeletedBookIds ?? [], downloaded), [onDevice, books, allBooks, listing?.blockedDeletedBookIds, downloaded]);
   const rowBooks = useMemo(() => visibleBooks.filter((b) => !asGhost(b)), [visibleBooks, asGhost]);
   const deletedGhosts = useMemo(() => visibleBooks.filter(asGhost).map(ghostOfDeleted), [visibleBooks, asGhost]);
-  const visibleGhosts = useMemo(() => (showGhosts ? [...ghosts.filter((g) => !haveNumbers.has(g.number)), ...deletedGhosts] : []), [showGhosts, ghosts, haveNumbers, deletedGhosts]);
+  const visibleGhosts = useMemo(() => (!onDevice && showGhosts ? [...ghosts.filter((g) => !haveNumbers.has(g.number)), ...deletedGhosts] : []), [onDevice, showGhosts, ghosts, haveNumbers, deletedGhosts]);
   // The names the filter offers: the groups route's, or -- when it answered with nothing (a series scanned
   // from disk, a route that is not there) -- whatever the chapters on disk name, so a hand-built library
   // with tagged files still gets the filter.
@@ -1161,7 +1183,7 @@ function SeriesInner() {
   const [view, setView] = useState<ChapterView>('columns');
   useEffect(() => { setView(chapterViewOn()); }, []);
   const [chapterPage, setChapterPage] = useState<number | null>(null);
-  useEffect(() => { setChapterPage(null); }, [id, asc, group, showGhosts]);
+  useEffect(() => { setChapterPage(null); }, [id, asc, group, showGhosts, onDevice]);
   // Every row on one page when the account asked for the whole list (pageSizeFor): the pager then has one page and
   // is not drawn, and every turn-to-a-page below lands on page 0.
   const pageSize = pageSizeFor(everything, rows.length);
@@ -1266,13 +1288,17 @@ function SeriesInner() {
     for (const b of targets) {
       if(getCurrentUser()!==actor)break;
       try {
+        const page = completed ? b.media.pagesCount || 1 : 0;
         await api(`/api/books/${b.id}/progress`, {
           method: 'PUT',
           expectedOwnerId:actor,
-          json: { page: completed ? b.media.pagesCount || 1 : 0, completed, seriesId: id, silent: true },
+          json: { page, completed, seriesId: id, silent: true },
         });
+        // The device reader opens the saved copy, including its progress.
+        if (onDevice) await noteOfflineProgress(b.id, page, completed, actor);
       } catch {}
     }
+    if (onDevice && getCurrentUser() === actor) void refreshDownloaded();
     qc.invalidateQueries({ queryKey: ['series-books', id] });
     qc.invalidateQueries({ queryKey: ['series', id] });
     qc.invalidateQueries({ queryKey: ['home'] });
@@ -1348,6 +1374,12 @@ function SeriesInner() {
   // the same. The route deletes this reader's progress on every chapter of the series, and the marks on its grey rows
   // with it -- unread means those too -- and tells no tracker: a tracker left ahead is the safe direction.
   const markAllUnread = async () => {
+    if (onDevice) {
+      if (!books?.content.length) return;
+      await setRead(books.content, false);
+      toast(tr('Marked unread'), 'success');
+      return;
+    }
     try {
       const { applied } = await api<{ applied: number }>('/api/library/bulk/read', { json: { seriesIds: [id], completed: false } });
       if (applied) toast(tr('Marked unread'), 'success');
@@ -1666,18 +1698,18 @@ function SeriesInner() {
   const author = meta?.author || meta?.publisher || '';
   // "Updated {X ago}" from the newest chapter's date (always available; a real publish date exists for only some series)
   const updatedAt = useMemo(() => {
-    const ts = (books?.content ?? [])
+    const ts = (catalog?.content ?? [])
       .map((b) => b.metadata?.releaseDate)
       .filter(Boolean)
       .map((d) => new Date(d as string).getTime())
       .filter((n) => !Number.isNaN(n));
     return ts.length ? new Date(Math.max(...ts)).toISOString() : null;
-  }, [books]);
+  }, [catalog]);
   // volume-based series (old manga stored as tomes) get "volumes" wording instead of "chapters"
   const mostlyVolumes = useMemo(() => {
-    const c = books?.content ?? [];
+    const c = catalog?.content ?? [];
     return c.length > 0 && c.filter((b) => isVolumeName(b.name || b.metadata?.title)).length > c.length / 2;
-  }, [books]);
+  }, [catalog]);
 
   // shared blocks (rendered once)
   const [deleting, setDeleting] = useState(false);
@@ -1758,7 +1790,11 @@ function SeriesInner() {
   // from lg up, a sheet below, where a thumb is (`wide`, above).
   const seriesHref = `/series/?id=${encodeURIComponent(id)}`;
   const notesHref = `/moments/?series=${encodeURIComponent(id)}`;
-  const openReader = () => { if (resumeBook) router.push(`/reader/?book=${resumeBook.id}`); };
+  const openChapter = (book: Book) => {
+    if (!onDevice) return router.push('/reader/?book=' + encodeURIComponent(book.id));
+    router.push(deviceReaderHref(book.id, book.readProgress ?? null));
+  };
+  const openReader = () => { if (resumeBook) openChapter(resumeBook); };
   // While the chapters load the button waits with no words rather than guessing them; a series with none says so at once.
   const ctaText = books || nothingYet ? continueText(reading) : { label: '', caption: '' };
   // How far through the series: the chapters on the list once they are here (the list the button chose from), the
@@ -1872,7 +1908,7 @@ function SeriesInner() {
             label={tr('Offline')}
             name={offlineTotal > 0 ? [tr('View offline downloads'), offlineSavedCount(offlineSaved, offlineTotal), pageProgress].filter(Boolean).join(' ') : tr('Choose chapters to save offline')}
             attrs={offlineTotal > 0 ? undefined : { 'aria-haspopup': 'dialog' }}
-            disabled={offlineTotal === 0 && (!books || !savedBookIds)}
+            disabled={offlineTotal === 0 && (!catalog || !savedChapters)}
             onClick={offlineTotal > 0 ? showOfflineDownloads : openOfflinePicker} />
         )}
         <SeriesKey icon={<IcListAdd />} label={tr('List')} title={tr('Add to list')} onClick={() => setCollecting(true)}
@@ -1883,17 +1919,20 @@ function SeriesInner() {
     </div>
   );
 
-  const span = series && books && !mostlyVolumes ? numberingSpan(books.content, series.booksCount) : null;
+  // Match the list and Continue button. Avoid flashing full-series totals while local copies load.
+  const headerCount = onDevice ? books?.content.length : series?.booksCount;
+  const headerUnread = onDevice ? (books ? unreadCount : 0) : (series?.yomi?.unread ?? series?.booksUnreadCount ?? 0);
+  const span = books && headerCount && !mostlyVolumes ? numberingSpan(books.content, headerCount) : null;
   const metaBits: ReactNode[] = [
     // v0.100.0 (#338): each name on the author line opens the Library showing that person's series. Only the author's: the
     // publisher shown in its place when there is none names no one the Library could list.
     meta?.author ? <AuthorLinks line={meta.author} />
       : author ? <span className="text-fog-300">{tr('by {author}', { author: `\u2068${author}\u2069` })}</span> : null,
     meta?.status ? <span className="capitalize">{statusText(meta.status)}</span> : null,
-    series ? <>{bookCountText(series.booksCount, mostlyVolumes)}</> : null,
+    headerCount !== undefined ? <>{bookCountText(headerCount, mostlyVolumes)}</> : null,
     // Their numbers, when they do not run 1 to the count (half chapters, a chapter 0, gaps): "149 chapters · Ch. 0–129".
     span ? <>{tr('Ch. {a}–{b}', span)}</> : null,
-    (series?.yomi?.unread ?? series?.booksUnreadCount ?? 0) > 0 ? <span className="text-accent">{tr('{n} unread', { n: series!.yomi?.unread ?? series!.booksUnreadCount })}</span> : null,
+    headerUnread > 0 ? <span className="text-accent">{tr('{n} unread', { n: headerUnread })}</span> : null,
     // "{n} behind" used to sit here; the supply line under the title carries that count now ("4 not here
     // yet"), with the source and the groups beside it, and one line saying it is enough.
     updatedAt ? <>{tr('Updated {ago}', { ago: relativeTime(updatedAt) })}</> : null,
@@ -1928,7 +1967,14 @@ function SeriesInner() {
   );
 
   // How many of the Filter sheet's two choices are off their default; the chip wears the number.
-  const activeFilters = (group !== ALL_GROUPS ? 1 : 0) + (showGhosts ? 0 : 1);
+  const activeFilters = (group !== ALL_GROUPS ? 1 : 0) + (showGhosts || onDevice ? 0 : 1);
+  const hasGhosts = !onDevice && (ghosts.length > 0 || deletedGhosts.length > 0);
+  const toggleDevice = () => {
+    const next = new URLSearchParams(params);
+    if (onDevice) next.delete('device');
+    else next.set('device', '1');
+    router.replace('/series/?' + next, { scroll: false });
+  };
   const Chapters = (
     <div ref={chaptersTop} className="scroll-mt-20">
       {/* How the chapters are numbered, when that needs saying (#116): above the band, which it can hold. */}
@@ -1942,7 +1988,10 @@ function SeriesInner() {
           the four fit one row in English, and `flex-wrap` (never nowrap) is the safety valve for German
           -- a nowrap row past the viewport is the 1-pixel horizontal scroll the layout check flags. */}
       <div className="mb-2 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-        <h2 className="font-display text-lg font-semibold">{tr('Chapters')}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-display text-lg font-semibold">{tr('Chapters')}</h2>
+          {(onDevice || downloaded.size > 0) && <DeviceFilter active={onDevice} onToggle={toggleDevice} />}
+        </div>
         {/* Keys, not chips (UI refresh, noPills.test.ts): these act on the list rather than filter it -- even Filter
             opens a sheet -- and they sat in a row of capsules right under the squared four keys. */}
         <div data-chapter-toolbar className="flex flex-wrap items-center gap-1.5">
@@ -1951,7 +2000,7 @@ function SeriesInner() {
           {/* The group filter and the ghost switch live in a sheet; the count of active choices is a tiny
               badge on the chip, not ` · {n}` text, which is what pushed the row past 358 px. Rendered only
               when there is something to filter by. */}
-          {(groupNames.length > 0 || ghosts.length > 0 || deletedGhosts.length > 0) && (
+          {(groupNames.length > 0 || hasGhosts) && (
             <button onClick={() => setFilterOpen(true)} aria-haspopup="dialog" className={`btn-key relative ${activeFilters > 0 ? 'btn-key-accent' : ''}`}>
               {tr('Filter')}
               {activeFilters > 0 && (
@@ -1974,6 +2023,7 @@ function SeriesInner() {
           </div>
         </div>
       </div>
+      {onDevice && books?.content.length === 0 && <p className="py-3 text-sm text-fog-400">{tr('No downloads yet')}</p>}
       {group !== ALL_GROUPS && (
         <p className="mb-2 text-xs text-fog-500">
           {tr('{n} of {m} chapters match', { n: filteredBooks.length + filteredGhosts.length, m: rowBooks.length + visibleGhosts.length })}
@@ -1986,7 +2036,7 @@ function SeriesInner() {
             const b = r.book;
             return (
               <ChapterRow key={b.id} book={b} compact={compact} lit={litCh === b.number} downloaded={downloaded.has(b.id)} queued={queuedBookIds.has(b.id)} sourceNames={sourceNames} primarySource={primarySource}
-                onReader={() => router.push(`/reader/?book=${b.id}`)} onToggleDownload={() => toggleDownload(b.id)}
+                onReader={() => openChapter(b)} onToggleDownload={() => toggleDownload(b.id)}
                 onMark={(mode) => markChapter(b, mode)}
                 onEdit={isAdmin ? () => setEditChapter(b) : undefined}
                 onCopyPath={isAdmin && b.path ? () => void copyPath(b.path!, toast) : undefined}
@@ -2260,7 +2310,7 @@ function SeriesInner() {
       )}
       {explaining && <SourcesExplainer onClose={() => { setExplaining(false); setSourcesOpen(true); }} />}
       {filterOpen && (
-        <ChapterFilterSheet groupNames={groupNames} group={group} onGroup={setGroup} hasGhosts={ghosts.length > 0 || deletedGhosts.length > 0}
+        <ChapterFilterSheet groupNames={groupNames} group={group} onGroup={setGroup} hasGhosts={hasGhosts}
           showGhosts={showGhosts} onToggleGhosts={toggleGhosts} onClose={() => setFilterOpen(false)} />
       )}
       {chapterSheet && (
@@ -2347,8 +2397,11 @@ function SeriesInner() {
         <ChapterEditModal book={editChapter} onClose={() => setEditChapter(null)}
           onSaved={() => { for (const k of [['series-books', id], ['series', id], ['home']]) qc.invalidateQueries({ queryKey: k }); }} />
       )}
-      {choosingOffline && books && (
-        <OfflineSelectionSheet title={title} books={books.content} reading={reading} saved={downloaded} queued={queuedBookIds}
+      {/* The picker can add chapters outside the device filter. Resolve Next from the full series, too. */}
+      {choosingOffline && catalog && (
+        <OfflineSelectionSheet title={title} books={catalog.content}
+          reading={onDevice ? continueChoice(catalog.content, b => !b.pruned || downloaded.has(b.id)) : reading}
+          saved={downloaded} queued={queuedBookIds}
           ascending={asc} onSave={saveOffline} onClose={() => setChoosingOffline(false)} />
       )}
       {collecting && <CollectionSheet seriesId={id} onClose={() => setCollecting(false)} />}

@@ -99,6 +99,11 @@ test('the adapter requires the themed capability without changing the cache prot
   const adapter = iosNavigationTransport(scope, root)!;
   assert.equal(adapter.offlineLibrary, false, 'old hosts retain the original Offline destination');
   assert.equal(iosNavigationTransport({ uchiyomiNative: { ...scope.uchiyomiNative, navigation: { ...capability, offlineLibrary: true } } }, root)?.offlineLibrary, true);
+  assert.equal(adapter.offlineHome, false);
+  const current = iosNavigationTransport({ uchiyomiNative: { ...scope.uchiyomiNative, navigation: { ...capability, offlineHome: true } } }, root)!;
+  const offline = navigationPresentation({ path: '/', auth: 'offline', downloader: true, admin: true, offlineHome: current.offlineHome });
+  assert.deepEqual(offline.items.filter(i => i.enabled).map(i => i.id), ['home', 'offline']);
+  assert.equal(offline.secondary.some(i => i.enabled), false);
   assert.equal(adapter.available(), false);
   layout = 'bottom'; assert.equal(adapter.available(), false);
   layout = 'side'; assert.equal(adapter.available(), true);

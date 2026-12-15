@@ -4,7 +4,7 @@ A reader with a large collection of downloads currently has to browse a storage 
 
 ## What Changes
 
-- Offer **On this device** in Library alongside Series and, where permitted, server Downloads.
+- Offer **On this device** as a filter on Library → Series and the chapter list. Preserve the server Downloads tab for permitted users.
 - Open this collection automatically on an offline launch with a valid saved identity.
 - Show local series, chapter lists, reading progress and Continue using the copies owned by that reader.
 - Retain the Offline tab and the existing downloads page for management and legacy links.

@@ -108,7 +108,7 @@ export function Sidebar({ nativeCompact = false }: { nativeCompact?: boolean }) 
 
   const link = (i: Item, extra?: { badge?: ReactNode; icon?: ReactNode; name?: string; mark?: string; sub?: { text: string; href: string } }) => {
     const active = i.match(path);
-    const dead = offline && i.href !== '/downloads' && i.href !== '/library';
+    const dead = offline && i.href !== '/' && i.href !== '/downloads' && i.href !== '/library';
     return (
       <div key={i.href}>
         <Link href={offline && i.href === '/library' ? DEVICE_LIBRARY : i.href} prefetch={offline ? false : undefined} data-nav={i.href === '/' ? 'home' : i.href.slice(1)}

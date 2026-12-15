@@ -148,7 +148,7 @@ test('the page: four keys under the button, More by width, the sheet closed befo
   assert.match(keys, /\{offlineKeyShown\(\{ nothingYet, desktop: isDesktop\(\) \}\) && \(/, 'the Offline key is not offlineKeyShown\'s');
   assert.match(keys, /offlineSavedCount\(offlineSaved, offlineTotal\).*tr\('Choose chapters to save offline'\)/, 'the key names the current count or its idle action');
   assert.match(keys, /onClick=\{offlineTotal > 0 \? showOfflineDownloads : openOfflinePicker\}/, 'the count opens the job details while a save is pending');
-  assert.match(keys, /disabled=\{offlineTotal === 0 && \(!books \|\| !savedBookIds\)\}/, 'saving waits for the chapter list, but an existing job remains actionable');
+  assert.match(keys, /disabled=\{offlineTotal === 0 && \(!catalog \|\| !savedChapters\)\}/, 'saving waits for the chapter list, but an existing job remains actionable');
   assert.match(keys, /label=\{tr\('List'\)\} title=\{tr\('Add to list'\)\} onClick=\{\(\) => setCollecting\(true\)\}/, 'List does not open Add to list');
   // The old stack is gone from under the cover.
   for (const old of ["tr('Find missing chapters')", "tr('Edit details')", "tr('Remove from library')", "tr('Rename folder')", "tr('New banner')", 'data-archive-slowly'])
@@ -181,7 +181,7 @@ test('single, selected, and all offline saves use the persistent queue and refre
   assert.match(page, /queueOfflineChapters\(ownerId, id,/);
   assert.match(page, /saveOffline\(\[bookId\]\)/);
   assert.match(page, /saveOffline\(saveable\.map\(/);
-  assert.match(page, /<OfflineSelectionSheet[\s\S]*?ascending=\{asc\} onSave=\{saveOffline\}/);
+  assert.match(page, /<OfflineSelectionSheet title=\{title\} books=\{catalog\.content\}[\s\S]*?ascending=\{asc\} onSave=\{saveOffline\}/);
   assert.match(code(read('components/OfflineSelectionSheet.tsx')), /onSave\(todo\.map\(book => book\.id\)\)/);
   assert.doesNotMatch(page, /\bdownloadChapter\(/);
   assert.match(page, /window\.addEventListener\('uchiyomi-offline-chapters-changed', committed\)/);

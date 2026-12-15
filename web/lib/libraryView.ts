@@ -10,14 +10,28 @@ import { readTab } from './tabParam';
 export const LIBRARY_VIEWS = ['series', 'downloads'] as const;
 export type LibraryView = (typeof LIBRARY_VIEWS)[number];
 
-export const DEVICE_LIBRARY = '/library/?view=device';
+export const DEVICE_LIBRARY = '/library/?device=1';
 
-/** Device links use the static export's canonical path so a cold launch needs no redirects. */
-export function deviceLibraryHref(seriesId?: string, search?: string): string {
-  const params = new URLSearchParams({ view: 'device' });
-  if (seriesId) params.set('series', seriesId);
-  if (search) params.set('q', search);
-  return `/library/?${params}`;
+/** A local filter on Series. Older reader links used a third tab. */
+export function deviceOnly(params: Pick<URLSearchParams, 'get'>) {
+  return params.get('view') === 'device' || (params.get('view') !== 'downloads' && params.get('device') === '1');
+}
+
+/** Keep the search, order and server filters for the return trip. */
+export function deviceParams(current: string, seriesId?: string, search?: string) {
+  const params = new URLSearchParams(current);
+  params.delete('view');
+  params.delete('folder');
+  params.set('device', '1');
+  if (seriesId) params.set('series', seriesId); else params.delete('series');
+  if (search !== undefined) {
+    if (search) params.set('q', search); else params.delete('q');
+  }
+  return params;
+}
+
+export function deviceLibraryHref(seriesId?: string, search?: string, current = ''): string {
+  return `/library/?${deviceParams(current, seriesId, search)}`;
 }
 
 /**

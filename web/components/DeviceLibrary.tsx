@@ -3,24 +3,26 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getCurrentUser } from '@/lib/api';
-import { useAuth } from '@/lib/auth';
+import { canDownload, useAuth } from '@/lib/auth';
 import { chapterOrderAsc } from '@/lib/chapterOrder';
-import { deviceReaderHref, deviceSeries, readingShelf, type DeviceSeries } from '@/lib/deviceLibrary';
+import { DEVICE_SORT_GROUPS, deviceMatches, deviceReaderHref, deviceSeries, type DeviceSeries } from '@/lib/deviceLibrary';
 import { getPageBlob, listDownloads, rememberOfflineCover, type OfflineChapter } from '@/lib/downloads';
 import { t as tr } from '@/lib/i18n';
 import { gridClass, libraryLayoutOn, setLibraryLayout, type LibraryLayout } from '@/lib/libraryLayout';
 import { isDesktop, serverReachableHint } from '@/lib/desktop';
-import { ScrollRail } from './ScrollRail';
-import { DEVICE_LIBRARY, deviceLibraryHref, type LibraryView } from '@/lib/libraryView';
+import { DeviceFilter } from './DeviceFilter';
+import { SavedSeriesCard } from './cards';
+import { sortDirOf } from '@/lib/librarySort';
+import { deviceOnly, deviceParams, deviceLibraryHref, type LibraryView } from '@/lib/libraryView';
 import { offlineProgress } from '@/lib/offlineReading';
-import { LayoutPicker, SearchField } from './LibraryToolbar';
+import { LibrarySortSheet, LibraryToolbar } from './LibraryToolbar';
 import { IcCheck, IcChevronLeft, IcDownload, IcPlay } from './icons';
 
 export function useDeviceView() {
   const { user, status } = useAuth();
   const params = useSearchParams();
   const router = useRouter();
-  const device = params.get('view') === 'device';
+  const device = deviceOnly(params);
   const [online, setOnline] = useState(serverReachableHint);
   useEffect(() => {
     if (isDesktop()) return;
@@ -35,17 +37,18 @@ export function useDeviceView() {
   }, []);
   const offline = status === 'offline' || !online;
   useEffect(() => {
-    if (offline && !device) router.replace(DEVICE_LIBRARY);
-  }, [offline, device, router]);
+    if (offline && !device) router.replace(deviceLibraryHref(undefined, undefined, params.toString()));
+  }, [offline, device, router, params]);
 
-  const switchTab = (view: LibraryView | 'device') => {
+  const switchTab = (view: LibraryView) => {
     const next = new URLSearchParams(params);
     next.delete('series');
     if (view === 'series') next.delete('view');
     else next.set('view', view);
     router.replace('/library/?' + next);
   };
-  return { offline, ownerId: user?.id, show: offline || (device && !isDesktop()), switchTab };
+  const mayDownload = !offline && canDownload(user);
+  return { offline, mayDownload, ownerId: user?.id, show: offline || (device && !isDesktop()), switchTab };
 }
 
 function DeviceCover({ chapter, online, className }: { chapter: OfflineChapter; online: boolean; className: string }) {
@@ -96,47 +99,12 @@ function chapterCount(n: number) {
   return n === 1 ? tr('1 chapter') : tr('{n} chapters', { n });
 }
 
-function DeviceTile({ series, layout, online, query }: { series: DeviceSeries; layout: LibraryLayout; online: boolean; query: string }) {
-  const list = layout === 'list';
-  const compact = layout === 'compact';
-  const { title, chapters, unread, resume } = series;
-  return (
-    <article data-device-series={series.id} className={list ? 'card flex min-w-0 items-center gap-2 p-2' : 'relative min-w-0'}>
-      <Link prefetch={false} href={deviceLibraryHref(series.id, query)} className={list ? 'flex min-w-0 flex-1 items-center gap-3' : 'block'}>
-        <span className={`relative block shrink-0 ${list ? 'w-14' : ''}`}>
-          <DeviceCover key={series.cover.bookId} chapter={series.cover} online={online}
-            className={`aspect-[2/3] w-full border border-ink-700/60 shadow-lift ${compact || list ? 'rounded-lg' : 'rounded-2xl'}`} />
-          {unread > 0 && (
-            <span className="absolute end-1.5 top-1.5 rounded-[4px] bg-accent px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-black"
-              aria-label={tr('{n} unread', { n: unread })}>{unread}</span>
-          )}
-          {chapters.length > unread && (
-            <span aria-hidden className="absolute inset-x-2 bottom-1.5 h-1 overflow-hidden rounded-full bg-black/60">
-              <span className="block h-full bg-accent" style={{ width: `${100 * (chapters.length - unread) / chapters.length}%` }} />
-            </span>
-          )}
-        </span>
-        <span className={`block min-w-0 ${list ? '' : 'mt-2'}`}>
-          <span className={`font-semibold leading-snug text-fog-100 ${compact ? 'block truncate text-xs' : 'line-clamp-2 text-sm'}`}>{title}</span>
-          <span className="mt-0.5 block truncate text-xs text-fog-500">{chapterCount(chapters.length)}</span>
-        </span>
-      </Link>
-      {resume && (
-        <Link prefetch={false} href={deviceReaderHref(resume.bookId)} aria-label={`${title} · ${resume.label}`}
-          className={list ? 'btn-key min-h-11 max-w-[45%]' : 'mt-1 inline-flex max-w-full items-center gap-1 py-1 text-xs font-semibold text-accent'}>
-          <IcPlay width={12} height={12} aria-hidden className="shrink-0" />
-          <span className="truncate">{resume.label}</span>
-        </Link>
-      )}
-    </article>
-  );
-}
-
-function DeviceDetail({ series, online, query }: { series?: DeviceSeries; online: boolean; query: string }) {
+function DeviceDetail({ series, online, backHref }: { series?: DeviceSeries; online: boolean; backHref: string }) {
+  const router = useRouter();
   return (
     <div className="safe-top px-4 lg:px-0 lg:pt-6" data-device-detail>
-      <Link prefetch={false} href={deviceLibraryHref(undefined, query)} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-fog-300">
-        <IcChevronLeft width={16} height={16} aria-hidden className="rtl:rotate-180" />{tr('On this device')}
+      <Link prefetch={false} href={backHref} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-fog-300">
+        <IcChevronLeft width={16} height={16} aria-hidden className="rtl:rotate-180" />{tr('Library')}
       </Link>
       {series ? <>
         <header className="my-4 flex items-center gap-4">
@@ -152,6 +120,10 @@ function DeviceDetail({ series, online, query }: { series?: DeviceSeries; online
             </>}
           </div>
         </header>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-semibold">{tr('Chapters')}</h2>
+          <DeviceFilter active offline={!online} onToggle={() => router.replace(`/series/?id=${encodeURIComponent(series.id)}`)} />
+        </div>
         <ul className="divide-y divide-ink-800">
           {series.chapters.map(chapter => (
             <li key={chapter.bookId}>
@@ -169,6 +141,8 @@ function DeviceDetail({ series, online, query }: { series?: DeviceSeries; online
   );
 }
 
+const localSorts = DEVICE_SORT_GROUPS.flatMap(group => group.sorts);
+
 export function DeviceLibrary({ ownerId, offline, children }: { ownerId: string; offline: boolean; children: ReactNode }) {
   const { user } = useAuth();
   const params = useSearchParams();
@@ -176,6 +150,7 @@ export function DeviceLibrary({ ownerId, offline, children }: { ownerId: string;
   const query = params.get('q')?.trim() ?? '';
   const id = params.get('series');
   const [layout, setLayout] = useState<LibraryLayout>(libraryLayoutOn);
+  const [sortSheet, setSortSheet] = useState(false);
   const [saved, setSaved] = useState<OfflineChapter[]>();
   useEffect(() => {
     let generation = 0;
@@ -198,53 +173,61 @@ export function DeviceLibrary({ ownerId, offline, children }: { ownerId: string;
   }, [ownerId]);
   const ascending = chapterOrderAsc(user?.settings);
   const collection = useMemo(() => deviceSeries(saved ?? [], ownerId, ascending), [saved, ownerId, ascending]);
-  if (!saved) return <div className="min-h-screen-d" aria-busy="true" />;
-  if (id) return <DeviceDetail series={collection.find(s => s.id === id)} online={!offline} query={query} />;
+  const key = params.get('sort') || user?.settings?.librarySort;
+  const chosen = localSorts.find(sort => sort.key === key);
+  const active = chosen ?? localSorts.find(sort => sort.key === 'az')!;
+  const dir = chosen
+    ? sortDirOf(chosen, params.get('dir'), params.has('sort') ? null : user?.settings?.librarySortDir)
+    : 'asc';
+  const matches = useMemo(() => deviceMatches(collection, query, active.key, dir), [collection, query, active, dir]);
+  const current = params.toString();
+  const setParam = (name: string, value: string, search?: string) => {
+    const next = deviceParams(current, undefined, search);
+    if (value) next.set(name, value); else next.delete(name);
+    if (name === 'sort') next.delete('dir');
+    if (name === 'dir') next.set('sort', active.key);
+    router.replace(`/library/?${next}`, { scroll: false });
+  };
+  const sortProps = {
+    active, dir, groups: DEVICE_SORT_GROUPS,
+    onSort: (key: string) => setParam('sort', key), onDir: (value: string) => setParam('dir', value),
+  };
+  if (id && saved) return <DeviceDetail series={collection.find(s => s.id === id)} online={!offline}
+    backHref={deviceLibraryHref(undefined, undefined, current)} />;
 
-  const matches = collection.filter(s => s.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  const recent = query ? [] : readingShelf(collection);
   return (
     <div className="min-h-screen-d" data-device-library>
-      <header className="safe-top sticky top-0 z-30 bg-ink-950/85 px-4 pb-3 backdrop-blur-xl lg:static lg:px-0 lg:pt-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <header className="safe-top sticky top-0 z-30 bg-ink-950/85 px-4 pb-3 backdrop-blur-xl lg:contents">
+        <div className="flex flex-wrap items-center justify-between gap-2 lg:pt-6">
           <h1 className="font-display text-2xl font-bold tracking-tight lg:text-3xl">{tr('Library')}</h1>
           <Link prefetch={false} href="/downloads/" className="btn-key min-h-10 text-sm">
             <IcDownload width={15} height={15} aria-hidden />{tr('Manage downloads')}
           </Link>
         </div>
-        {offline ? <p className="mt-1 text-sm text-accent">{tr('On this device')}</p> : children}
-        {collection.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <SearchField q={query} onSearch={q => router.replace(deviceLibraryHref(undefined, q), { scroll: false })} />
-            <LayoutPicker layout={layout} onLayout={value => { setLayout(value); setLibraryLayout(value); }} />
-          </div>
-        )}
+        {children}
+        <p className="mt-2 text-xs text-fog-500" data-library-count>
+          {saved && (query
+            ? (matches.length === 1 ? tr('1 series matches') : tr('{n} series match', { n: matches.length }))
+            : (matches.length === 1 ? tr('1 series') : tr('{n} series', { n: matches.length })))}
+        </p>
+        <LibraryToolbar {...sortProps} onSortSheet={() => setSortSheet(true)}
+          q={query} onSearch={value => setParam('q', value)}
+          layout={layout} onLayout={value => { setLayout(value); setLibraryLayout(value); }}
+          device={{ active: true, offline, onToggle: search => setParam('device', '', search) }}
+          className="mt-3 lg:sticky lg:top-[var(--topbar-h)] lg:z-20 lg:mt-4 lg:border-b lg:border-ink-800/60 lg:bg-ink-950/80 lg:py-3 lg:backdrop-blur-xl"
+        />
       </header>
-      {!!recent.length && (
-        <section className="px-4 pt-2 lg:px-0">
-          <h2 className="font-display text-lg font-semibold">{tr('Keep reading')}</h2>
-          <ScrollRail label={tr('Keep reading')} className="mt-2 flex snap-x gap-3 pb-3">
-            {recent.map(({ id, title, resume }) => resume && (
-              <Link key={id} href={deviceReaderHref(resume.bookId)} className="card flex w-64 max-w-[90%] shrink-0 snap-start items-center gap-3 p-3">
-                <span className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-black"><IcPlay width={16} height={16} aria-hidden /></span>
-                <span className="min-w-0">
-                  <span className="block truncate font-semibold">{title}</span>
-                  <span className="block truncate text-sm text-accent">{resume.label}</span>
-                  {resume.caption && <span className="block truncate text-xs text-fog-400">{resume.caption}</span>}
-                </span>
-              </Link>
-            ))}
-          </ScrollRail>
-        </section>
-      )}
-      {!matches.length ? (
+      {sortSheet && <LibrarySortSheet {...sortProps} onClose={() => setSortSheet(false)} />}
+      {saved && matches.length === 0 && (
         <p className="px-4 py-8 text-center text-fog-400">{query ? tr('No match found') : tr('No downloads yet')}</p>
-      ) : <>
-        <h2 className="px-4 pt-2 font-display text-lg font-semibold lg:px-0">{tr('Series')}</h2>
-        <div className={gridClass(layout)} data-library-grid>
-          {matches.map(series => <DeviceTile key={series.id} series={series} layout={layout} online={!offline} query={query} />)}
-        </div>
-      </>}
+      )}
+      <div data-library-grid data-layout={layout} aria-busy={!saved} className={`relative isolate ${gridClass(layout)}`}>
+        {matches.map(series => (
+          <SavedSeriesCard key={series.id} series={series} layout={layout} note={chapterCount(series.chapters.length)}
+            href={offline ? deviceLibraryHref(series.id, query, current) : `/series/?id=${encodeURIComponent(series.id)}&device=1`}
+            cover={<DeviceCover key={series.cover.bookId} chapter={series.cover} online={!offline} className="h-full w-full transition-transform duration-500 group-hover:scale-[1.07]" />} />
+        ))}
+      </div>
     </div>
   );
 }
