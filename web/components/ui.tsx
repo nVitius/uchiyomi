@@ -231,6 +231,8 @@ export function Img({
   className = '',
   imgClassName = '',
   fallbackSrc,
+  errorFallback,
+  onImageLoad,
   eager = false,
 }: {
   src: string;
@@ -251,6 +253,9 @@ export function Img({
    * this component at all.
    */
   fallbackSrc?: string;
+  /** Device Library can try a local chapter when the server image fails. */
+  errorFallback?: ReactNode;
+  onImageLoad?: (image: HTMLImageElement) => void;
   eager?: boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -267,6 +272,7 @@ export function Img({
     if (fallbackSrc && !fellBack && fallbackSrc !== src) { setFellBack(true); return; }
     setFailed(true);
   };
+  if (error && errorFallback) return <>{errorFallback}</>;
   // `relative` is only applied when the caller has not chosen a position of their own.
   //
   // Tailwind emits `.absolute` BEFORE `.relative`, and CSS resolves by stylesheet order, not by the order
@@ -292,7 +298,7 @@ export function Img({
           alt={alt}
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
-          onLoad={() => setLoaded(true)}
+          onLoad={event => { setLoaded(true); onImageLoad?.(event.currentTarget); }}
           onError={setError}
           // Under Reduce effects (#71) a cover simply appears. The sharpen-in animates `filter`, which is
           // repainted every frame of its 700 ms on the main thread -- in Firefox in particular -- and while

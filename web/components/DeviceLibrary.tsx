@@ -114,11 +114,11 @@ export function DeviceCards({ view, layout }: { view: DeviceView; layout: Librar
   if (!matches.length) return <p className="col-span-full py-4 text-center text-sm text-fog-400">
     {query || view.canReveal ? tr('No match found') : tr('No downloads yet')}
   </p>;
-  return matches.map(series => (
+  return matches.map((series, index) => (
     <SavedSeriesCard key={series.id} series={series} layout={layout}
       note={series.chapters.length === 1 ? tr('1 chapter') : tr('{n} chapters', { n: series.chapters.length })}
       href={deviceLibraryHref(series.id, query, current)}
-      cover={<DeviceCover key={series.cover.bookId} chapter={series.cover} online={!offline} className="h-full w-full transition-transform duration-500 group-hover:scale-[1.07]" />} />
+      cover={<DeviceCover key={series.cover.bookId} chapter={series.cover} online={!offline} eager={index < 12} className="h-full w-full transition-transform duration-500 group-hover:scale-[1.07]" />} />
   ));
 }
 

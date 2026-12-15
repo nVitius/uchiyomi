@@ -494,6 +494,13 @@ try {
       if (saved.length < 2) bad(`only ${saved.length} chapter(s) downloaded — cannot test the offline chapter list`);
       else {
         ok(`downloaded ${saved.length} chapters`);
+        await page.goto(`${BASE}/library/?device=1`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await page.waitForFunction(() => {
+          const card = document.querySelector('[data-device-series]');
+          const image = card?.querySelector('img');
+          return image?.naturalWidth > 0 && new URL(image.src).pathname === '/img/series/' + encodeURIComponent(card.dataset.deviceSeries) + '/thumb';
+        });
+        ok('the connected device shelf decodes the Library thumbnail');
         let cutApi = true;
         // ⚠️ Past the service worker, or the cut is not a cut: request interception sees only what the PAGE sends to the
         // network, and a page the worker controls hands its /api calls to the worker, whose own fetches go out untouched
@@ -673,6 +680,11 @@ try {
       // 2. Inspect the local chapter list before cold-booting the exported reader route.
       const card = await page.$('[data-device-series] a[href^="/series/"]');
       if (card) {
+        await page.waitForFunction(() => {
+          const image = document.querySelector('[data-device-series] img');
+          return image?.naturalWidth > 0 && image.src.startsWith('blob:');
+        });
+        ok('the device shelf decodes a local preview with the network cut');
         await card.click();
         await page.waitForSelector('[data-device-detail] [data-chapter-rows] a[href*="/reader/"]');
       }

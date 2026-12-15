@@ -1,7 +1,7 @@
 // Offline chapter store (IndexedDB): page blobs + chapter metadata + a progress outbox.
 import { openDB, IDBPDatabase } from 'idb';
 import { usesNativeCache } from './native';
-import { api, apiResponse, ApiError, getCurrentUser, img } from './api';
+import { api, apiResponse, ApiError, getCurrentUser } from './api';
 import { orderOfflineChapters } from './offlineReading';
 import type { DownloadManifest, OfflineSeriesMetadata } from './types';
 import { deviceId } from './device';
@@ -31,6 +31,8 @@ export interface OfflineChapter {
   chapterTitle?: string;
   /** Optional device Library thumbnail, shared by the saved chapters of the series. */
   cover?: Blob;
+  /** Relative thumbnail URL, including the revision of any custom artwork. */
+  coverSource?: string;
   /** `${userId}:${bookId}` — the primary key, and the whole point of v2. */
   key: string;
   /** Who downloaded it. Indexed, so listing is a lookup rather than a filter over everyone's records. */
@@ -338,22 +340,14 @@ export async function rememberSeriesMetadata(
  * Keep one thumbnail alongside a saved chapter while browsing this device online. Removing the
  * chapter frees the image too. Never recreate a deleted copy or overwrite more recent progress.
  */
-export async function rememberOfflineCover(chapter: OfflineChapter, signal: AbortSignal): Promise<Blob | undefined> {
+export async function rememberOfflineCover(chapter: OfflineChapter, source: string, cover: Blob): Promise<void> {
   const { userId, seriesId, bookId, savedAt } = chapter;
-  if (signal.aborted || !sameActor(userId)) return;
-  const response = await apiResponse(img.seriesThumb(seriesId), { expectedOwnerId: userId, signal });
-  const limit = 2 * 1024 * 1024;
-  if (Number(response.headers.get('content-length')) > limit) return;
-  const cover = await response.blob();
-  if (signal.aborted || !sameActor(userId) || !cover.size || cover.size > limit ||
-      !/^image\/(?:jpeg|webp|png|avif)$/i.test(cover.type)) return;
-  let saved: Blob | undefined;
+  if (!sameActor(userId) || !cover.size || cover.size > 2 * 1024 * 1024 || !cover.type.startsWith('image/')) return;
   await updateChapter(userId, bookId, current => {
-    if (signal.aborted || current.savedAt !== savedAt || current.seriesId !== seriesId) return;
-    saved = current.cover ?? cover;
-    return current.cover ? undefined : { ...current, cover };
+    if (current.savedAt !== savedAt || current.seriesId !== seriesId || current.coverSource !== chapter.coverSource) return;
+    if (current.cover && current.coverSource === source) return;
+    return { ...current, cover, coverSource: source };
   });
-  return !signal.aborted && sameActor(userId) ? saved : undefined;
 }
 
 /**
