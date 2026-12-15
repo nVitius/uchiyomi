@@ -31,7 +31,8 @@
 //   those entries any more, so they would sit there, crowding out a reader's cached re-reads, until a bump.
 // v12: drop legacy implicit caches before private libraries become available. Private responses only
 // belong in the explicit, owner-bound offline store, never the URL-keyed runtime caches.
-const VERSION = 'v12';
+// v13: saved chapters open in the same Series route as the online Library.
+const VERSION = 'v13';
 const SHELL = `yomi-shell-${VERSION}`;
 const STATIC = `yomi-static-${VERSION}`;
 const IMG = `yomi-img-${VERSION}`;
@@ -54,8 +55,8 @@ const API_MAX = 300;
  * optimisation; letting a single failed request block activation would leave the old worker in place and
  * make the app worse than having no precache at all.
  */
-const OFFLINE_DOCS = ['/', '/library/', '/downloads/', '/reader/'];
-const OFFLINE_PAYLOADS = ['/index.txt', '/library/index.txt', '/downloads/index.txt', '/reader/index.txt'];
+const OFFLINE_DOCS = ['/', '/library/', '/series/', '/downloads/', '/reader/'];
+const OFFLINE_PAYLOADS = ['/index.txt', '/library/index.txt', '/series/index.txt', '/downloads/index.txt', '/reader/index.txt'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
@@ -68,7 +69,7 @@ self.addEventListener('install', (e) => {
           try {
             const r = await fetch(u, { cache: 'reload' });
             if (!r.ok) return;
-            // A first launch can happen before a single visit to Library. Its route-specific
+            // A first launch can happen before a visit to Library or Series. Route-specific
             // scripts and styles are just as necessary as the HTML to read local copies.
             const html = await r.clone().text();
             await shell.put(u, r);

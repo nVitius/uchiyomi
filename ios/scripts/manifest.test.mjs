@@ -8,7 +8,7 @@ import { createManifest } from './manifest.mjs';
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'uchiyomi-assets-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  for (const path of ['index.html', 'library/index.html', 'downloads/index.html', 'reader/index.html', 'index.txt', 'library/index.txt', 'downloads/index.txt', 'reader/index.txt', '_next/static/reader.js']) {
+  for (const path of ['index.html', 'library/index.html', 'series/index.html', 'downloads/index.html', 'reader/index.html', 'index.txt', 'library/index.txt', 'series/index.txt', 'downloads/index.txt', 'reader/index.txt', '_next/static/reader.js']) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), path);
   }
@@ -28,8 +28,8 @@ test('incomplete routes cannot produce an offline-ready inventory', async t => {
   await rm(join(root, 'reader/index.txt'));
   await assert.rejects(createManifest(root), /Missing offline route/);
 });
-test('a device Library launch needs both the static page and the router payload', async t => {
-  for (const filename of ['library/index.html', 'library/index.txt']) {
+test('Library and Series need both the static page and the router payload', async t => {
+  for (const filename of ['library/index.html', 'library/index.txt', 'series/index.html', 'series/index.txt']) {
     const root = await fixture(t);
     await rm(join(root, filename));
     await assert.rejects(createManifest(root), /Missing offline route/);

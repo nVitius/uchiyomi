@@ -95,7 +95,7 @@ test('the band above the chapters shows this series\' server downloads, and re-r
   const page = code(read('app/series/page.tsx'));
   const chapters = page.slice(page.indexOf('const Chapters = ('));
   assert.ok(chapters.indexOf('<SeriesServerDownloads seriesId={id} folder={series?.folder} />') >= 0
-    && chapters.indexOf('<SeriesServerDownloads') < chapters.indexOf("{tr('Chapters')}"), 'the band is not above the chapter list');
+    && chapters.indexOf('<SeriesServerDownloads') < chapters.indexOf('<ChapterToolbar '), 'the band is not above the chapter list');
   assert.doesNotMatch(page, /\bpe-36\b/, 'the bar still makes room for the pill');
   const band = code(read('components/SeriesServerDownloads.tsx'));
   assert.match(band, /const landed = data \? landedFor\(data, seriesId, folder\) : null;/, 'the band does not re-read the chapter list');

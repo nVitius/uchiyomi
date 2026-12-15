@@ -6,6 +6,7 @@ import { t as tr } from './i18n';
 // walks these in ascending order even when the account lists newest chapters first.
 const natural = new Intl.Collator('en', { numeric: true });
 function position(chapter: OfflineChapter): number {
+  if (chapter.numberSort != null && Number.isFinite(chapter.numberSort)) return chapter.numberSort;
   const start = parseFloat(chapter.number);
   return Number.isFinite(start) ? start : Infinity;
 }

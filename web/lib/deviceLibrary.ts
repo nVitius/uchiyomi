@@ -1,5 +1,5 @@
 import { SORT_GROUPS, type SortDir } from './librarySort';
-import type { ReadProgress } from './types';
+import type { OfflineSeriesMetadata, ReadProgress } from './types';
 import type { OfflineChapter } from './downloads';
 import { offlineContinue, orderOfflineChapters } from './offlineReading';
 
@@ -7,6 +7,7 @@ export interface DeviceSeries {
   id: string;
   title: string;
   chapters: OfflineChapter[];
+  metadata?: OfflineSeriesMetadata;
   cover: OfflineChapter;
   unread: number;
   lastRead: number;
@@ -25,8 +26,16 @@ export function deviceSeries(chapters: readonly OfflineChapter[], owner: string,
   }
   return Array.from(groups, ([id, group]) => {
     const ordered = orderOfflineChapters(group, ascending);
+    // Mixed old and new saves can arrive in either order. Prefer the newest classified copy.
+    let newest: OfflineChapter | undefined;
+    for (const chapter of group) {
+      if (!chapter.seriesMetadata) continue;
+      const classified = chapter.seriesMetadata.adult !== undefined;
+      const previous = newest?.seriesMetadata?.adult !== undefined;
+      if (!newest || (classified !== previous ? classified : chapter.savedAt > newest.savedAt)) newest = chapter;
+    }
     return {
-      id, title: group[0].seriesTitle, chapters: ordered,
+      id, title: group[0].seriesTitle, chapters: ordered, metadata: newest?.seriesMetadata,
       cover: group.find(c => c.cover) ?? ordered[ascending ? 0 : ordered.length - 1],
       unread: group.filter(c => !c.lastCompleted).length,
       lastRead: group.reduce((last, c) => Math.max(last, c.lastPageAt ?? 0), 0),
@@ -40,9 +49,15 @@ export const DEVICE_SORT_GROUPS = SORT_GROUPS.map(group => ({
   ...group, sorts: group.sorts.filter(s => ['az', 'read', 'unread', 'chapters'].includes(s.key)),
 })).filter(group => group.sorts.length);
 
-export function deviceMatches(series: readonly DeviceSeries[], query: string, sort: string, dir: SortDir): DeviceSeries[] {
+export function deviceMatches(series: readonly DeviceSeries[], query: string, sort: string, dir: SortDir, adultShown = false): DeviceSeries[] {
   const q = query.trim().toLocaleLowerCase();
-  const matches = series.filter(s => s.title.toLocaleLowerCase().includes(q));
+  // Server classification includes libraries, custom rules and exemptions. Old saves remain
+  // readable while their information is backfilled on the next connected Library visit.
+  const matches = series.filter(s => {
+    const m = s.metadata;
+    if (m?.adult && m.adultHiding !== false && (!adultShown || m.adultConfigured === false)) return false;
+    return s.title.toLocaleLowerCase().includes(q);
+  });
   const direction = dir === 'asc' ? 1 : -1;
   const titles = new Intl.Collator(undefined, { numeric: true });
   return matches.sort((a, b) => {

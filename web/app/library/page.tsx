@@ -34,7 +34,7 @@ import { followBulkNewest, BULK_NEWEST_POLL_MS, type BulkNewestStatus } from '@/
 import { useLayer } from '@/lib/layers';
 import { useReduceEffects } from '@/lib/effects';
 import { isDesktop } from '@/lib/desktop';
-import { DeviceLibrary, useDeviceView } from '@/components/DeviceLibrary';
+import { DeviceCards, DeviceLibrary, useDeviceView, type DeviceView } from '@/components/DeviceLibrary';
 import { deviceParams, readView, type LibraryView } from '@/lib/libraryView';
 import { kickDownloads, useDownloadsRing } from '@/lib/useServerDownloads';
 import { findRefusal } from '@/lib/useFindRun';
@@ -56,7 +56,8 @@ import {
   type BulkChapterDeleteRun,
 } from '@/lib/bulkChapterDelete';
 
-function LibraryInner() {
+function LibraryInner({ device }: { device: DeviceView | null }) {
+  const onDevice = !!device;
   const params = useSearchParams();
   const router = useRouter();
   const { isAdmin, user, status: authStatus, setSettings } = useAuth();
@@ -147,7 +148,7 @@ function LibraryInner() {
   // the page, so a value read once would not follow it. Downloads only for a viewer who may download.
   const mayDownload = authStatus === 'authed' && canDownload(user);
   const view: LibraryView = readView(params.get('view'), mayDownload);
-  useEffect(() => { setSelecting(false); setPicked(new Set()); anchor.current = null; }, [read, status, genres.join(','), sortKey, dir, lib, src, anysrc, q, author, view]);
+  useEffect(() => { setSelecting(false); setPicked(new Set()); anchor.current = null; }, [read, status, genres.join(','), sortKey, dir, lib, src, anysrc, q, author, view, onDevice]);
   // Shift with a click picks the run between the last series clicked and this one (v0.96.0, #333, lib/libraryPick.ts).
   const togglePick = (id: string, e?: React.MouseEvent) => {
     const shift = !!e?.shiftKey;
@@ -163,14 +164,14 @@ function LibraryInner() {
   const narrowed = activeCount > 0 || !!q || !!author;
 
   const setParam = (k: string, v: string, search?: string) => {
-    const next = k === 'device' ? deviceParams(params.toString(), undefined, search) : new URLSearchParams(params.toString());
+    const next = k === 'device' ? deviceParams(params.toString(), search) : new URLSearchParams(params.toString());
     if (v) next.set(k, v); else next.delete(k);
     // A new order starts in its own natural direction: a `dir` belonged to the order it replaces.
     if (k === 'sort') next.delete('dir');
     // `folder` points one arrival at a tile in Downloads ("Open in library" on an add still downloading its
     // first chapter). Any change made on the page has moved on from it.
     next.delete('folder');
-    router.replace(`/library?${next.toString()}`);
+    router.replace(`/library/?${next.toString()}`, { scroll: k !== 'device' });
     if (k === 'sort' && validSort(v)) saveOrder(v, naturalDir(SORTS.find((s) => s.key === v)!));
     else if (k === 'dir' && validDir(v)) saveOrder(sortKey, v);
   };
@@ -212,7 +213,7 @@ function LibraryInner() {
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError, isLoading, isError, isFetching, isPlaceholderData, refetch } = useInfiniteQuery({
     queryKey: ['library', active.key, dir, read, status, genres.join(','), lib, src, anysrc, author, q],
     // The Downloads view shows no grid: forty covers fetched to sit unseen behind it would be the wrong work.
-    enabled: view === 'series',
+    enabled: view === 'series' && !onDevice,
     initialPageParam: 0,
     // One card per work (v0.52.0, #72): the language editions of a title are one card -- the edition this reader read
     // last, else the original -- whose caption names the work's languages (SeriesTile). Reintroduce by dropping the
@@ -306,6 +307,7 @@ function LibraryInner() {
   };
 
   const onRefresh = async () => {
+    if (device) return device.refresh();
     await triggerRefresh();
     await new Promise((r) => setTimeout(r, 1500));
     qc.invalidateQueries({ queryKey: ['library'] });
@@ -536,6 +538,7 @@ function LibraryInner() {
 
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (onDevice) return;
     const el = sentinel.current;
     if (!el) return;
     const io = new IntersectionObserver(
@@ -549,16 +552,19 @@ function LibraryInner() {
     io.observe(el);
     return () => io.disconnect();
     // `view`: the sentinel is only in the DOM in the series view, so coming back to it must observe it again.
-  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage, view]);
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage, view, onDevice]);
 
   const items = data?.pages.flatMap((p) => p.content) ?? [];
   const currentMoveLibrary = currentSelectionLibrary(picked, items);
-  const total = data?.pages[0]?.totalElements;
+  const total = device ? device.matches?.length : data?.pages[0]?.totalElements;
+  const toolbarSort = device?.sort ?? {
+    active, dir, onSort: (key: string) => setParam('sort', key), onDir: (d: string) => setParam('dir', d),
+  };
 
   const series = view === 'series';
   return (
     <PullToRefresh onRefresh={series ? onRefresh : () => kickDownloads(qc)}>
-    <div className={`min-h-screen-d ${selecting && picked.size > 0 ? 'pb-40 lg:pb-0' : ''}`}>
+    <div data-device-library={onDevice || undefined} className={`min-h-screen-d ${selecting && picked.size > 0 ? 'pb-40 lg:pb-0' : ''}`}>
       {/* The filter column beside the grid from xl up (UI refresh: below 1280 the sidebar's 72 px left the grid too narrow
           beside it, and the toolbar's Filters key opens the same filters in a sheet there). `min-w-0` on the grid column
           is load-bearing -- a flex child defaults to `min-width:auto`, so without it the grid refuses to shrink and pushes
@@ -566,7 +572,7 @@ function LibraryInner() {
           view has no filters to show, so it takes the whole width. Still an <aside> below xl, hidden: e2e/i18n.mjs takes
           it as the page's sign it has drawn. */}
       <div className="xl:flex xl:gap-10">
-        {series && <aside className="hidden shrink-0 xl:block xl:w-64" aria-label={tr('Filters')}>
+        {series && <aside inert={onDevice} aria-disabled={onDevice || undefined} className="hidden shrink-0 xl:block xl:w-64 aria-disabled:opacity-45" aria-label={tr('Filters')}>
           {/* Its own scroller: this holds six sections and up to a hundred genres, which is taller than the
               window. `data-lenis-prevent` because Lenis drives the page and would otherwise eat the wheel.
               ⚠️ `--topbar-h`, the top bar's height (components/TopNav.tsx, sticky itself): at `top-6` the panel's first
@@ -634,34 +640,36 @@ function LibraryInner() {
         {series && <>
         {/* How many there are, or match: the order is the toolbar's Sort key now, which says it on its face. Dimmed while
             the count is the shelf being replaced. */}
-        <p className={`${mayDownload ? 'mt-2' : 'mt-0.5'} text-xs text-fog-500 ${refreshing ? 'opacity-60' : ''}`} data-library-count>
-          {total != null && (q || author
+        <p className={`${mayDownload ? 'mt-2' : 'mt-0.5'} min-h-4 text-xs text-fog-500 ${refreshing ? 'opacity-60' : ''}`} data-library-count>
+          {onDevice && <Link href="/downloads/" prefetch={false} className="float-end text-accent hover:underline">{tr('Manage downloads')}</Link>}
+          {total != null && (q || (!onDevice && author)
             ? (total === 1 ? tr('1 series matches') : tr('{n} series match', { n: total }))
             : (total === 1 ? tr('1 series') : tr('{n} series', { n: total })))}
-          {activeCount > 0 && <span className="text-accent">{total != null ? ' · ' : ''}{tr('filtered')}</span>}
+          {!onDevice && activeCount > 0 && <span className="text-accent">{total != null ? ' · ' : ''}{tr('filtered')}</span>}
         </p>
         <LibraryToolbar
           q={q} onSearch={(v) => setParam('q', v)}
-          active={active} dir={dir} onSort={(k) => setParam('sort', k)} onDir={(d) => setParam('dir', d)} onSortSheet={() => setSortSheet(true)}
+          {...toolbarSort} onSortSheet={() => setSortSheet(true)}
           layout={layout} onLayout={(v) => { setLayout(v); setLibraryLayout(v); }}
           filterCount={activeCount} onFilters={() => setSheet(true)}
           selecting={selecting} onSelecting={() => { setSelecting((v) => !v); setPicked(new Set()); anchor.current = null; }}
           onSelectAll={() => setPicked(new Set(items.map((s) => s.id)))}
           onSurprise={surprise}
-          device={isDesktop() ? undefined : { onToggle: search => setParam('device', '1', search) }}
-          adult={<AdultToggle alsoWhen={adultFilter} />}
+          device={isDesktop() ? undefined : { active: onDevice, onToggle: search => setParam('device', onDevice ? '' : '1', search) }}
+          adult={<AdultToggle alsoWhen={adultFilter || device?.canReveal} />}
           className="mt-3 lg:sticky lg:top-[var(--topbar-h)] lg:z-20 lg:mt-4 lg:border-b lg:border-ink-800/60 lg:bg-ink-950/80 lg:py-3 lg:backdrop-blur-xl"
         />
         {/* What narrows the shelf is always visible, so a short library is never mysterious -- the search and an order
             running the other way included, each with its own ×. v0.61.0: and an order the address chose, for the row's
             last key, Save as list -- the shelf as a smart list (components/SaveListDialog.tsx). */}
         {(narrowed || reversed || validSort(urlSort)) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 lg:mt-3">
+          <div className="mt-2 flex min-h-8 flex-wrap items-center gap-1.5 empty:hidden lg:mt-3">
             {q && (
               <button onClick={() => setParam('q', '')} title={tr('Clear search')} className="chip max-w-full text-xs" data-chip-search>
                 <IcSearch width={12} height={12} aria-hidden className="shrink-0" /><bdi className="min-w-0 truncate">{q}</bdi> ×
               </button>
             )}
+            {!onDevice && <>
             {author && (
               <button onClick={() => setParam('author', '')} className="chip max-w-full text-xs" data-chip-author>
                 <span className="min-w-0 truncate">{tr('Author: {name}', { name: `\u2068${author}\u2069` })}</span> ×
@@ -710,6 +718,7 @@ function LibraryInner() {
             {narrowed && <button onClick={() => clearAll(true)} className="chip text-xs text-fog-500">{tr('Clear all')}</button>}
             <SaveListKeys query={shownQuery} listId={params.get('list') || undefined}
               suggested={suggestListName(shownQuery, { lib: (id) => libs.find((l) => l.id === id)?.name || id, source: sourceName })} />
+            </>}
           </div>
         )}
         </>}
@@ -747,6 +756,7 @@ function LibraryInner() {
           `isolate`: the tiles' badges and the veil below stay under the sticky toolbar, whatever their z-index. */}
       {series && <>
       <div data-library-grid data-layout={layout} aria-busy={refreshing || undefined} className={`relative isolate ${gridClass(layout)}`}>
+        {device ? <DeviceCards view={device} layout={layout} /> : <>
         {/* While a new order, filter or search loads, the shelf it replaces stays, under a veil, with a line running
             along its top -- standing still under reduced motion or Reduce effects. */}
         <div aria-hidden className={`pointer-events-none absolute inset-0 z-30 bg-ink-950/45 ${refreshing ? 'opacity-100' : 'opacity-0'} ${calm ? '' : 'transition-opacity duration-300'}`} />
@@ -769,8 +779,10 @@ function LibraryInner() {
             : <SeriesTile key={s.id} series={s} eager={i < 12} note={sortValue(s, active.key)} compact={layout === 'compact'}
                 selectable={selecting} selected={picked.has(s.id)} onToggle={(e) => togglePick(s.id, e)} />
             ))}
+        </>}
       </div>
 
+      {!onDevice && <>
       {/* The request failed, and there is no shelf to show instead: say so, with the way to ask again -- never "your
           library is empty", and never a grid of skeletons that never fills. */}
       {isError && !items.length && (
@@ -803,6 +815,7 @@ function LibraryInner() {
           <button type="button" onClick={() => { void fetchNextPage(); }} className="btn-key">{tr('Try again')}</button>
         </div>
       )}
+      </>}
       </>}
         </div>
       </div>
@@ -964,7 +977,7 @@ function LibraryInner() {
           flick inside it scrolled the grid behind it. `overBottomNav` clears the nav bar, or the last
           genre in the list sits underneath it and cannot be tapped. */}
       {sortSheet && (
-        <LibrarySortSheet active={active} dir={dir} onSort={(k) => setParam('sort', k)} onDir={(d) => setParam('dir', d)} onClose={() => setSortSheet(false)} />
+        <LibrarySortSheet {...toolbarSort} onClose={() => setSortSheet(false)} />
       )}
       {sheet && (
         <Sheet title={tr('Filters')} onClose={() => setSheet(false)} overBottomNav
@@ -1032,15 +1045,12 @@ function ViewSwitch({ view, onView }: { view: LibraryView; onView: (v: LibraryVi
   );
 }
 
-// Keep the server-backed Library unmounted when its data cannot be fetched. An
-// installed app can reach this page directly without ever visiting Library online.
+// Keep the same mounted header, input, grid and scroll position through a filter change.
+// Only a disconnected reader needs a separate shell with no server queries.
 function LibraryEntry() {
-  const { offline, show, ownerId, mayDownload, switchTab } = useDeviceView();
-  if (!show) return <LibraryInner />;
-  if (!ownerId) return null;
-  return <DeviceLibrary key={ownerId} ownerId={ownerId} offline={offline}>
-    {mayDownload && <ViewSwitch view="series" onView={switchTab} />}
-  </DeviceLibrary>;
+  const device = useDeviceView();
+  if (device?.offline) return device.owner ? <DeviceLibrary key={device.owner} view={device} /> : null;
+  return <LibraryInner device={device} />;
 }
 
 export default function LibraryPage() {

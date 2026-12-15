@@ -277,6 +277,28 @@ try {
     : bad(`only ${shown.length}/${SEEDED.length} seeded series listed — this is the regression that shipped in v0.8.0`);
   await shot('library-content');
 
+  // Filtering in place should leave the reader's search field, toolbar and grid mounted.
+  {
+    await page.waitForSelector('[data-library-grid] a[href^="/series/"]');
+    await page.waitForSelector('[data-device-filter][aria-pressed="false"]');
+    const nodes = await page.evaluateHandle(() =>
+      ['[data-library-toolbar]', '[data-library-search]', '[data-device-filter]', '[data-library-grid]', '[data-library-filters]', 'main aside[aria-label]']
+        .map(selector => document.querySelector(selector)));
+    await page.click('[data-library-toolbar] [data-device-filter]');
+    await page.waitForSelector('[data-device-filter][aria-pressed="true"]');
+    const stable = active => page.evaluate((before, filtered) => {
+      const [filters, sidebar] = before.slice(-2);
+      return before.every(node => node?.isConnected) && filters.disabled === filtered && sidebar.inert === filtered;
+    }, nodes, active);
+    const retained = await stable(true);
+    await page.click('[data-library-toolbar] [data-device-filter]');
+    await page.waitForSelector('[data-device-filter][aria-pressed="false"]');
+    const restored = await stable(false);
+    await nodes.dispose();
+    if (retained && restored) ok('device filter keeps the grid and toolbar mounted and disables server filters');
+    else bad('device filter replaced the Library or failed to restore its controls');
+  }
+
   // ---------------------------------------------------------------- read something
   console.log('\n  series and reader');
   let seriesHref = null;
@@ -649,12 +671,18 @@ try {
       else ok('a cold boot with no network opens the saved series');
 
       // 2. Inspect the local chapter list before cold-booting the exported reader route.
-      const card = await page.$('[data-device-series] a[href*="series="]');
+      const card = await page.$('[data-device-series] a[href^="/series/"]');
       if (card) {
         await card.click();
-        await page.waitForSelector('[data-device-detail] ul a[href*="/reader/"]');
+        await page.waitForSelector('[data-device-detail] [data-chapter-rows] a[href*="/reader/"]');
       }
-      const href = await page.evaluate(() => document.querySelector('[data-device-detail] ul a[href*="/reader/"]')?.getAttribute('href'));
+      const local = await page.evaluate(() => ({
+        page: location.pathname === '/series/' && !!document.querySelector('[data-device-detail] [data-series-hero]'),
+        read: !!document.querySelector('[data-device-detail] [data-continue]:enabled'),
+        locked: !!document.querySelector('[data-device-detail] [data-device-filter][disabled]'),
+      }));
+      if (!local.page || !local.read || !local.locked) bad('the offline series lost its hero, reading button or saved-only filter');
+      const href = await page.evaluate(() => document.querySelector('[data-device-detail] [data-chapter-rows] a[href*="/reader/"]')?.getAttribute('href'));
       if (!href) bad('the device series has no link to a downloaded chapter');
       if (href) {
         // Resolved against BASE rather than concatenated: `getAttribute('href')` can be root-relative or

@@ -12,7 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, img,getCurrentUser } from '@/lib/api';
 import { Book, EditionRow, Ghost, Listing, Page, Series, VersionCopy, Versions } from '@/lib/types';
 import { bookCountText, chapterLabel, chapterName, isVolumeName, languageName, relativeTime, relativeTimeShort } from '@/lib/format';
-import { listDownloads, downloadChapter, deleteDownload, noteOfflineProgress } from '@/lib/downloads';
+import { listDownloads, downloadChapter, deleteDownload, noteOfflineProgress, listSeriesDownloads, type OfflineChapter } from '@/lib/downloads';
 import { applyCover, clearCover } from '@/lib/theme';
 import { Img, Backdrop, SectionTitle, useWideViewport } from '@/components/ui';
 import { SeriesCard } from '@/components/cards';
@@ -24,7 +24,7 @@ import { moveSeriesToLibrary } from '@/lib/moveLibrary';
 import { requestFailure } from '@/lib/refusals';
 import { SeriesPrivacyControls } from '@/components/SeriesPrivacyControls';
 import { useAuth, canDownload } from '@/lib/auth';
-import { IcChevronLeft, IcDownload, IcCloudDownload, IcCheck, IcTrash, IcHourglass, IcGrid, IcRows, IcComment } from '@/components/icons';
+import { IcChevronLeft, IcDownload, IcCloudDownload, IcCheck, IcTrash, IcHourglass, IcGrid, IcRows, IcComment, IcHeart, IcMore } from '@/components/icons';
 import { commentsLine, seriesTalkKey, talkWantedOf, type ChapterTalkCount } from '@/lib/comments';
 import { ChapterTalkSheet } from '@/components/ChapterTalk';
 import { AuthorLinks } from '@/components/AuthorLinks';
@@ -60,11 +60,14 @@ import { ChapterVersionsSheet } from '@/components/ChapterVersionsSheet';
 import { HiddenChaptersDialog } from '@/components/HiddenChapters';
 import { CoverPickerSheet } from '@/components/CoverPickerSheet';
 import { CompareCopiesDialog } from '@/components/CompareCopiesDialog';
+import { DeviceCover } from '@/components/DeviceCover';
+import { useOfflineStatus } from '@/lib/useOfflineStatus';
+import { savedChapterBook } from '@/lib/savedChapterBook';
 import { DeviceFilter } from '@/components/DeviceFilter';
 import { GroupAvatar } from '@/components/GroupAvatar';
 import { supplyLine } from '@/lib/supplyLine';
-import { isDesktop, serverReachableHint } from '@/lib/desktop';
-import { deviceReaderHref } from '@/lib/deviceLibrary';
+import { isDesktop } from '@/lib/desktop';
+import { deviceReaderHref, deviceSeries, type DeviceSeries } from '@/lib/deviceLibrary';
 import { deviceLibraryHref } from '@/lib/libraryView';
 import { seriesDeviceFilter } from '@/lib/seriesDeviceFilter';
 import { useContextMenu } from '@/components/ContextMenu';
@@ -453,8 +456,10 @@ function ButtonsWrap({ compact, menuOpen, children }: { compact: boolean; menuOp
   return <div className={buttonsClass(menuOpen)}>{children}</div>;
 }
 
-function ChapterRow({ book, downloaded, sourceNames, primarySource, versions, onReader, onToggleDownload, onMark, onEdit, onVersions, onReplaceFrom, onCopyPath, onHide, onRefetch, onDelete, onBlock, selectable, selected, onToggle, compact, lit, talk, onTalk }: {
+function ChapterRow({ book, localCopy, downloaded, sourceNames, primarySource, versions, onReader, onToggleDownload, onMark, onEdit, onVersions, onReplaceFrom, onCopyPath, onHide, onRefetch, onDelete, onBlock, selectable, selected, onToggle, compact, lit, talk, onTalk }: {
   book: Book;
+  /** The local copy supplies both the thumbnail and a link the reader can open offline. */
+  localCopy?: OfflineChapter;
   /** v0.87.0: the chapter's talk for the caption, and the menu's Comments, while the household has any. */
   talk?: ChapterTalkCount | null;
   onTalk?: () => void;
@@ -489,9 +494,9 @@ function ChapterRow({ book, downloaded, sourceNames, primarySource, versions, on
   primarySource?: string;
   /** How many copies the sources offer for this number; the caption says so from two up. */
   versions?: number;
-  onReader: () => void;
-  onToggleDownload: () => Promise<void>;
-  onMark: (mode: 'read' | 'unread' | 'previous') => void;
+  onReader?: () => void;
+  onToggleDownload?: () => Promise<void>;
+  onMark?: (mode: 'read' | 'unread' | 'previous') => void;
   /** admin only: opens the number/title editor. Absent for everyone else. */
   onEdit?: () => void;
   /** Opens the chapter sheet with every copy of this number; absent when the sources know none. */
@@ -506,7 +511,7 @@ function ChapterRow({ book, downloaded, sourceNames, primarySource, versions, on
   const state = rp?.completed ? 'read' : rp && rp.page >= 1 ? 'reading' : 'unread';
   // The ⋯ button's menu, which right-click, a press-and-hold and Shift+F10 on the row now open as well (#100,
   // components/ContextMenu.tsx). It was a hand-rolled popover that clipped at the screen's edge.
-  const menu = useContextMenu(() => [
+  const menu = useContextMenu(() => !onMark ? [] : [
     // A part-read chapter offers both (#215, klave7): finish it, or put it back to unread, its page with it.
     ...(state !== 'read' ? [{ label: tr('Mark read'), onSelect: () => onMark('read') }] : []),
     ...(state !== 'unread' ? [{ label: tr('Mark unread'), onSelect: () => onMark('unread') }] : []),
@@ -534,6 +539,29 @@ function ChapterRow({ book, downloaded, sourceNames, primarySource, versions, on
    * take away the one copy of it left in the world.
    */
   const pruned = book.pruned === true && !downloaded;
+  const label = (<>
+    <div className={`relative h-14 w-10 shrink-0${thumbHide(!!compact, !!selectable)} overflow-hidden rounded-lg border ${state === 'read' ? 'border-ink-800 opacity-45' : 'border-ink-700'} ${book.pruned && !downloaded ? 'border-dashed border-ink-600' : ''}`}>
+      {/* A tombstone has no file to draw a thumbnail from; asking would be a 404 per row on every visit.
+          The dashed empty box is the ghost row's, so "no pages here" reads the same in both places. */}
+      {localCopy
+        ? <DeviceCover chapter={localCopy.cover ? { ...localCopy, cover: undefined } : localCopy} online={false} className="h-full w-full" />
+        : !(book.pruned && !downloaded) && <Img src={img.bookThumb(book.id)} alt="" className="h-full w-full" />}
+      {state === 'reading' && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent" />}
+      {selectable && <SelectBubble selected={!!selected} />}
+    </div>
+    <span className={`h-2 w-2 shrink-0 rounded-full${dotHide(!!compact)} ${state === 'read' ? 'bg-ink-600' : state === 'reading' ? 'bg-accent' : 'bg-accent/40'}`} />
+    <div className="min-w-0">
+      <p className={`truncate text-sm ${state === 'read' ? 'text-fog-500' : 'text-fog-100'}`}>
+        {chapterLabel(book)}
+        {/* The chapter's own name, when the source gave one that is not just the number again. */}
+        {chapterName(book) && <span className="text-fog-500"> · {chapterName(book)}</span>}
+      </p>
+      <RowCaption group={book.scanlator} via={altSource} versions={versions} pruned={prunedWords(book)} missing={book.missingPages?.length} talk={talk} />
+      {state === 'reading' && rp && (
+        <p className="text-[11px] text-accent">{tr('page {page}/{pages}', { page: rp.page, pages: book.media.pagesCount })}</p>
+      )}
+    </div>
+  </>);
 
   return (
     // `id="ch-N"` is what the chapter chips in the Sources & translations sheet scroll to. `lg:gap-2.5`: on
@@ -542,54 +570,36 @@ function ChapterRow({ book, downloaded, sourceNames, primarySource, versions, on
     // day ("29d") took 4 of them back. Five gaps at 10 rather than 12 return ten. GhostRow matches.
     // UI refresh: a pointer lights the row under it, a surface just past the row's own edges (the grid's gaps have room).
     <div id={`ch-${book.number}`} className={`border-b border-ink-800/70 transition-colors lg:-mx-2 lg:px-2 lg:pointer-fine:hover:bg-white/[0.035]${lit ? ' rounded-lg bg-accent/10 ring-1 ring-inset ring-accent/50' : ' lg:rounded-lg'}`}>
-    <div className={rowClass(!!compact)} {...(selectable ? {} : menu.bind)}>
+    <div className={rowClass(!!compact)} {...(selectable || !onMark ? {} : menu.bind)}>
       {/* In select mode a pruned chapter is still selectable -- Mark read and Fetch again are exactly the
           things one wants for it -- so the disable only applies to opening. */}
-      <button onClick={selectable ? onToggle : onReader} disabled={pruned && !selectable} aria-pressed={selectable ? !!selected : undefined}
-        className="flex min-w-0 flex-1 items-center gap-3 text-start disabled:cursor-default">
-        <div className={`relative h-14 w-10 shrink-0${thumbHide(!!compact, !!selectable)} overflow-hidden rounded-lg border ${state === 'read' ? 'border-ink-800 opacity-45' : 'border-ink-700'} ${book.pruned && !downloaded ? 'border-dashed border-ink-600' : ''}`}>
-          {/* A tombstone has no file to draw a thumbnail from; asking would be a 404 per row on every visit.
-              The dashed empty box is the ghost row's, so "no pages here" reads the same in both places. */}
-          {!(book.pruned && !downloaded) && <Img src={img.bookThumb(book.id)} alt="" className="h-full w-full" />}
-          {state === 'reading' && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent" />}
-          {selectable && <SelectBubble selected={!!selected} />}
-        </div>
-        <span className={`h-2 w-2 shrink-0 rounded-full${dotHide(!!compact)} ${state === 'read' ? 'bg-ink-600' : state === 'reading' ? 'bg-accent' : 'bg-accent/40'}`} />
-        <div className="min-w-0">
-          <p className={`truncate text-sm ${state === 'read' ? 'text-fog-500' : 'text-fog-100'}`}>
-            {chapterLabel(book)}
-            {/* The chapter's own name, when the source gave one that is not just the number again. */}
-            {chapterName(book) && <span className="text-fog-500"> · {chapterName(book)}</span>}
-          </p>
-          <RowCaption group={book.scanlator} via={altSource} versions={versions} pruned={prunedWords(book)} missing={book.missingPages?.length} talk={talk} />
-          {state === 'reading' && rp && (
-            <p className="text-[11px] text-accent">{tr('page {page}/{pages}', { page: rp.page, pages: book.media.pagesCount })}</p>
-          )}
-        </div>
-      </button>
+      {localCopy
+        ? <Link href={deviceReaderHref(book.id)} prefetch={false} className="flex min-w-0 flex-1 items-center gap-3 text-start">{label}</Link>
+        : <button onClick={selectable ? onToggle : onReader} disabled={pruned && !selectable} aria-pressed={selectable ? !!selected : undefined}
+          className="flex min-w-0 flex-1 items-center gap-3 text-start disabled:cursor-default">{label}</button>}
       {book.metadata?.releaseDate && <RowDate iso={book.metadata.releaseDate} />}
       {!selectable && <ButtonsWrap compact={!!compact} menuOpen={menu.open}>
       {/* Not on Uchiyomi Desktop (lib/desktop.ts): the chapter is already a file on this computer. */}
       {!isDesktop() && <button
         onClick={async () => {
-          if (busy) return;
+          if (!onToggleDownload || busy) return;
           setBusy(true);
           try { await onToggleDownload(); } catch {}
           setBusy(false);
         }}
         // `pruned` already excludes a chapter saved on this device, so removing that copy still works --
         // which matters, because it is the only copy left.
-        disabled={pruned}
+        disabled={pruned || !onToggleDownload}
         className={`grid h-9 w-9 place-items-center rounded-lg border disabled:opacity-30 ${downloaded ? 'border-accent/40 text-accent' : 'border-ink-700 text-fog-500'}`}
         // "Save offline", not "Download": the ☁ on a ghost row brings a chapter onto the server, this arrow
         // copies one to this device, and one word for both promised the wrong thing on one of them.
-        aria-label={downloaded ? tr('Remove from this device') : tr('Save offline')}
+        aria-label={localCopy ? tr('On this device') : downloaded ? tr('Remove from this device') : tr('Save offline')}
       >
         {busy ? <span className="text-[10px] font-semibold text-accent">…</span> : downloaded ? <IcCheck width={16} height={16} /> : <IcDownload width={16} height={16} />}
       </button>}
       <div className="relative shrink-0">
-        <button onClick={(e) => menu.openFrom(e.currentTarget)} aria-label={tr('Chapter actions')} aria-haspopup="menu" aria-expanded={menu.open}
-          className="grid h-9 w-9 place-items-center rounded-lg border border-ink-700 text-fog-500">
+        <button disabled={!onMark} onClick={(e) => menu.openFrom(e.currentTarget)} aria-label={tr('Chapter actions')} aria-haspopup="menu" aria-expanded={menu.open}
+          className="grid h-9 w-9 place-items-center rounded-lg border border-ink-700 text-fog-500 disabled:opacity-40">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
         </button>
       </div>
@@ -793,7 +803,167 @@ function EditionChips({ editions, onAdd, className = '' }: { editions: EditionRo
   );
 }
 
-function SeriesInner() {
+function SeriesMeta({ metaBits }: { metaBits: ReactNode[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fog-400 lg:text-sm">
+      {metaBits.map((n, i) => (
+        <span key={i} className="inline-flex items-center gap-2">
+          {i > 0 && <span aria-hidden className="text-ink-600">·</span>}
+          {n}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function SeriesBanner({ id, title, series, wide, back, Meta, editions, addLanguage, saved }: {
+  id: string; title: string; series?: Series; wide: boolean; back: () => void; Meta: ReactNode;
+  editions?: EditionRow[] | null; addLanguage?: () => void; saved?: DeviceSeries;
+}) {
+  const meta = saved?.metadata ?? series?.metadata;
+  const heading = series ?? { id, name: title, metadata: meta ?? {} };
+  // A phone's title, on the cover (UI refresh, phone): once it has scrolled under the bar, the bar turns glass and says it.
+  const heroTitleRef = useRef<HTMLHeadingElement>(null);
+  const titleOut = useOutOfView(heroTitleRef, '-72px 0px 0px 0px');
+  // The banner dims as the page scrolls away from it (UI refresh), and stays still under Reduce effects or reduced
+  // motion. Both switches read on every render, in this order (effects.test.ts).
+  const plain = useReduceEffects();
+  const still = useReducedMotion();
+  const reduced = plain || !!still;
+  const { scrollY } = useScroll();
+  const artDim = useTransform(scrollY, [0, 420], [1, 0.35]);
+  // Its art starts at the top of the window: the desktop top bar is see-through over it (lib/overArt.ts).
+  useArtUnderChrome();
+
+  return (
+    <>
+      {/* sticky back bar on a phone; on a desktop the back key floats over the art, under the top bar (UI refresh) */}
+      {/* `top` clears the top bar: the hero's `under-topbar` margin collapses through this page's root, which therefore
+          starts under the bar too. */}
+      {/* A phone's bar is clear over the cover, and glass with the title once the cover's own title has scrolled under it
+          (UI refresh, phone). It was a fade to transparent the whole way down, and the reading button scrolling under it
+          showed through, as if the two had collided. */}
+      <div data-series-bar={!wide && titleOut ? 'glass' : 'clear'}
+        className={`safe-top sticky top-0 z-30 flex items-center gap-2 px-4 pb-3 transition-[background-color,box-shadow] duration-200 lg:absolute lg:start-0 lg:top-[calc(var(--topbar-h)+1rem)] lg:z-20 lg:p-0 ${!wide && titleOut ? 'glass-strong shadow-[0_1px_0_rgb(255_255_255/0.06)]' : ''}`}>
+        <button onClick={back} aria-label={tr('Back')} className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ink-800/70 text-fog-100 backdrop-blur lg:border lg:border-white/15 lg:bg-black/40">
+          <IcChevronLeft width={22} height={22} className="rtl:-scale-x-100" />
+        </button>
+        <span aria-hidden={!titleOut} className={`truncate text-sm font-medium text-fog-100 transition-opacity duration-200 lg:hidden ${titleOut ? 'opacity-100' : 'opacity-0'}`}>{title}</span>
+      </div>
+
+      {/* banner — real art pulled from the internet (AniList), else the one the server made from the series' own pages
+          (v0.51.0), genre-banner fallback. A real banner is shown sharp (v0.53.0: it was blurred like the stand-in
+          cover); a series without one keeps the blurred wash of its cover. The gradients below keep the title readable. */}
+      {/* UI refresh: the window's whole width from its top edge, under the see-through top bar (lib/overArt.ts), the
+          automatic banner as whole strips (components/MosaicArt.tsx), dimming as the page scrolls away from it. */}
+      {/* A phone's hero is the cover itself (UI refresh, phone): a 2:3 cover the screen's width is the shape of a phone held
+          upright, so it fills the hero edge to edge with real art. The banner is 4.75:1, and a phone showed a slice of its
+          middle in a 288-px strip, with the cover and a four-line title squeezed beside it. */}
+      <div data-series-hero className="bleed-lg under-topbar relative h-[min(150vw,82svh)] overflow-hidden max-lg:-mt-[58px] lg:h-[min(56vh,34rem)]">
+        {saved ? <motion.div className="absolute inset-0" style={{ opacity: reduced ? 1 : artDim }}>
+          <DeviceCover chapter={saved.cover} online={false} className="h-full w-full [&>img]:object-top lg:scale-110 lg:blur-xl" />
+        </motion.div> : series && <motion.div className="absolute inset-0" style={{ opacity: reduced ? 1 : artDim }}>{wide ? <HeroArt series={series} version={series.artVersion} banner className="absolute inset-0" /> : <PhoneHeroCover id={id} version={series.artVersion} still={reduced} />}</motion.div>}
+        {/* A phone's art is shown, so a short scrim under the bar and a fade at the foot for the title: the desktop's wash
+            darkened all of it. */}
+        <div className="absolute inset-x-0 top-0 h-32 bg-linear-to-b from-black/55 to-transparent lg:hidden" />
+        <div className="absolute inset-x-0 bottom-0 h-[62%] bg-linear-to-t from-ink-950 via-ink-950/55 to-transparent lg:hidden" />
+        <div className="absolute inset-0 hidden bg-linear-to-t from-ink-950 via-ink-950/65 to-ink-950/30 lg:block" />
+        <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(85% 95% at 22% 0%, rgb(var(--cover, 124 92 255) / 0.32), transparent 62%)' }} />
+        {/* a phone's title, on the cover's foot (UI refresh, phone) */}
+        <motion.div initial={reduced ? false : { opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.08, ease: [0.22, 0.61, 0.36, 1] }}
+          data-series-phone-title className="absolute inset-x-0 bottom-0 px-4 pb-3 lg:hidden">
+          {meta?.status && (
+            <span className="mb-2 inline-block rounded-md bg-white/15 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-white backdrop-blur rtl:tracking-normal">{statusText(meta.status)}</span>
+          )}
+          {/* The cover above is the hero and carries its own lettering: the styled title, never the logo (HeroTitle). */}
+          <HeroTitle series={heading} title={title} headingRef={heroTitleRef} logo={false} />
+          <div className="mt-2">{Meta}</div>
+        </motion.div>
+        {/* desktop title-over-art (Jellyfin style) — offset to the right of the floating poster */}
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, delay: 0.08, ease: [0.22, 0.61, 0.36, 1] }}
+          className="pointer-events-none absolute inset-x-0 bottom-0 hidden flex-col justify-end p-8 lg:flex lg:ps-[calc(var(--rail-w)+2rem+288px)]">
+          {meta?.status && (
+            <div className="mb-2 flex items-center gap-2">
+              {/* A status, so a squared tag (noPills.test.ts), not the filter chip's capsule. */}
+              <span data-series-status className="rounded-md bg-white/10 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-fog-100 backdrop-blur rtl:tracking-normal">{statusText(meta.status)}</span>
+            </div>
+          )}
+          {/* Hidden under 1024 px by CSS, and `logo={wide}` so a phone does not download the logo it never shows. */}
+          <HeroTitle series={heading} title={title} logo={wide} />
+          <div className="mt-2">{Meta}</div>
+          {/* The block is pointer-events-none over the banner; the chips take their taps back. */}
+          {editions && <EditionChips editions={editions} onAdd={addLanguage} className="pointer-events-auto mt-3" />}
+        </motion.div>
+      </div>
+    </>
+  );
+}
+
+function chapterGroups(rows: { scanlator?: string | null }[]) {
+  const seen = new Map<string, string>();
+  for (const row of rows) {
+    for (const name of groupsOfRow(row)) {
+      const key = normGroup(name);
+      if (!seen.has(key)) seen.set(key, name);
+    }
+  }
+  return [...seen.values()];
+}
+
+function ChapterToolbar({ onDevice, hasCopies, offline, toggleDevice, markAllRead, asc, flipOrder,
+  hasFilters, activeFilters, openFilters, selecting, toggleSelect, view, setView }: {
+  onDevice: boolean; hasCopies?: boolean; offline?: boolean; toggleDevice: () => void;
+  asc: boolean; flipOrder: () => void; markAllRead?: () => void;
+  hasFilters: boolean; activeFilters: number; openFilters: () => void;
+  selecting?: boolean; toggleSelect?: () => void; view: ChapterView; setView: (view: ChapterView) => void;
+}) {
+  return (
+    <>
+      {/* The heading on its own line and ONE row of four short, text-only chips under it. Measured at
+          390 px: with icons and the two long chips this was five chips on two rows plus two sentences;
+          the four fit one row in English, and `flex-wrap` (never nowrap) is the safety valve for German
+          -- a nowrap row past the viewport is the 1-pixel horizontal scroll the layout check flags. */}
+      <div className="mb-2 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-display text-lg font-semibold">{tr('Chapters')}</h2>
+          {(onDevice || hasCopies) && <DeviceFilter active={onDevice} offline={offline} onToggle={toggleDevice} />}
+        </div>
+        {/* Keys, not chips (UI refresh, noPills.test.ts): these act on the list rather than filter it -- even Filter
+            opens a sheet -- and they sat in a row of capsules right under the squared four keys. */}
+        <div data-chapter-toolbar className="flex flex-wrap items-center gap-1.5">
+          <button onClick={markAllRead} disabled={!markAllRead} className="btn-key">{tr('Mark all read')}</button>
+          <button onClick={flipOrder} className="btn-key">{asc ? tr('Oldest') : tr('Newest')}</button>
+          {/* The group filter and the ghost switch live in a sheet; the count of active choices is a tiny
+              badge on the chip, not ` · {n}` text, which is what pushed the row past 358 px. Rendered only
+              when there is something to filter by. */}
+          {hasFilters && (
+            <button onClick={openFilters} aria-haspopup="dialog" className={`btn-key relative ${activeFilters > 0 ? 'btn-key-accent' : ''}`}>
+              {tr('Filter')}
+              {activeFilters > 0 && (
+                <span data-testid="filter-count" className="absolute -end-1.5 -top-1.5 grid h-4 min-w-4 place-items-center rounded-[4px] bg-accent px-[3px] text-[10px] font-bold leading-none text-black">{activeFilters}</span>
+              )}
+            </button>
+          )}
+          {/* A mode, not a filter: the library's chip, so the two select modes are one habit. */}
+          <button onClick={toggleSelect} disabled={!toggleSelect} className={`btn-key whitespace-nowrap ${selecting ? 'btn-key-accent' : ''}`}>
+            {selecting ? tr('Done') : tr('Select')}
+          </button>
+          {/* #214: the rows in columns, or one list the page's width so a long title is read whole. From lg up, where the
+              columns are; the Library's own Layout control, so the two read as one habit (lib/chapterView.ts). */}
+          <div className="ms-auto hidden lg:block" data-chapter-view={view}>
+            <Segmented square label={tr('Layout')} value={view} onChange={(v) => { setView(v); setChapterView(v); }}
+              options={[
+                { value: 'columns', label: tr('Columns'), icon: <IcGrid aria-hidden width={15} height={15} /> },
+                { value: 'list', label: tr('List'), icon: <IcRows aria-hidden width={15} height={15} /> },
+              ]} />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function SeriesInner({ onUnavailable }: { onUnavailable: (hasCatalog: boolean) => void }) {
   const params = useSearchParams();
   const id = params.get('id') || '';
   const onDevice = params.get('device') === '1' && !isDesktop();
@@ -932,17 +1102,10 @@ function SeriesInner() {
   const books = useMemo(() => onDevice
     ? seriesDeviceFilter(catalog, savedChapters)
     : catalog, [catalog, onDevice, savedChapters]);
-  // A saved copy may outlive its server entry. The local detail can still open it.
+  // A saved copy may outlive its server record. Stay on this route instead of redirecting in a loop.
   useEffect(() => {
-    if (!onDevice || !id || !ownerId) return;
-    const local = () => router.replace(deviceLibraryHref(id));
-    if (authStatus === 'offline' || seriesError || booksError || !serverReachableHint() || books === null) {
-      local();
-      return;
-    }
-    window.addEventListener('offline', local);
-    return () => window.removeEventListener('offline', local);
-  }, [onDevice, id, ownerId, authStatus, seriesError, booksError, books, router]);
+    if (onDevice && ownerId && (seriesError || booksError || books === null)) onUnavailable(!seriesError && !booksError);
+  }, [onDevice, ownerId, seriesError, booksError, books, onUnavailable]);
   // v0.87.0: which chapters have talk, and how much (GET /api/series/:id/comments); nothing while `on` is false, and never
   // asked on Uchiyomi Desktop, where the route does not exist. v0.90.0: nor by an account that switched Comments and
   // reactions off (lib/comments.ts talkWantedOf).
@@ -1087,10 +1250,7 @@ function SeriesInner() {
   // with tagged files still gets the filter.
   const groupNames = useMemo(() => {
     if (groups.length) return groups.map((g) => g.name);
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const b of allBooks) for (const g of groupsOfRow(b)) { const k = normGroup(g); if (!seen.has(k)) { seen.add(k); out.push(g); } }
-    return out;
+    return chapterGroups(allBooks);
   }, [groups, allBooks]);
   // The filter is applied BEFORE mergeRows, so the run rows and the "Show all" fold are computed over what
   // is shown: a filter that hid 40 of 50 capped ghosts and still said "Show all 120" would be lying.
@@ -1229,7 +1389,8 @@ function SeriesInner() {
     if (scroll) chaptersTop.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
 
-  const back = () => (typeof window !== 'undefined' && window.history.length > 1 ? router.back() : router.push('/'));
+  const back = () => window.history.length > 1 ? router.back()
+    : router.push(onDevice ? deviceLibraryHref(undefined, undefined, params.get('returnTo') ?? '') : '/');
 
   const toggleFav = async () => {
     const next = !fav;
@@ -1880,9 +2041,6 @@ function SeriesInner() {
   // band the bottom nav and the bar itself take -- a compact copy of it, the heart and More. Never in Select mode, whose
   // bar takes the same place, and never from lg up.
   const ctaRef = useRef<HTMLDivElement>(null);
-  // A phone's title, on the cover (UI refresh, phone): once it has scrolled under the bar, the bar turns glass and says it.
-  const heroTitleRef = useRef<HTMLHeadingElement>(null);
-  const titleOut = useOutOfView(heroTitleRef, '-72px 0px 0px 0px');
   // The bottom 160 px are the phone's nav and this bar: a button there is hidden. The iOS side layout (the Duo) has no
   // bottom nav, so there the button is out of view only once it scrolls off the top; with the phone's band the bar came
   // up on load half over the button it copies. Reintroduce the one band: "the Duo's series page shows one reading
@@ -1940,16 +2098,7 @@ function SeriesInner() {
     // The reader's stars and AniList's score were here as well, and over the banner, and under the stars (v0.58.0):
     // the ratings panel says them once now (components/RatingsPanel.tsx, v0.60.0).
   ].filter(Boolean);
-  const Meta = (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fog-400 lg:text-sm">
-      {metaBits.map((n, i) => (
-        <span key={i} className="inline-flex items-center gap-2">
-          {i > 0 && <span aria-hidden className="text-ink-600">·</span>}
-          {n}
-        </span>
-      ))}
-    </div>
-  );
+  const Meta = <SeriesMeta metaBits={metaBits} />;
 
   const Genres = !!meta?.genres?.length && (
     // One row a phone swipes (UI refresh, phone): wrapped, eight genres took three lines before the summary.
@@ -1984,46 +2133,10 @@ function SeriesInner() {
       {isAdmin && <LanguageNotice notice={versionsData?.otherLanguage} busy={acting || !!started} onFetch={(ids) => void refetchMany(ids)} />}
       {/* What the server is fetching for this series, whoever started it (v0.49.0): above the list it fills. */}
       <SeriesServerDownloads seriesId={id} folder={series?.folder} />
-      {/* The heading on its own line and ONE row of four short, text-only chips under it. Measured at
-          390 px: with icons and the two long chips this was five chips on two rows plus two sentences;
-          the four fit one row in English, and `flex-wrap` (never nowrap) is the safety valve for German
-          -- a nowrap row past the viewport is the 1-pixel horizontal scroll the layout check flags. */}
-      <div className="mb-2 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-display text-lg font-semibold">{tr('Chapters')}</h2>
-          {(onDevice || downloaded.size > 0) && <DeviceFilter active={onDevice} onToggle={toggleDevice} />}
-        </div>
-        {/* Keys, not chips (UI refresh, noPills.test.ts): these act on the list rather than filter it -- even Filter
-            opens a sheet -- and they sat in a row of capsules right under the squared four keys. */}
-        <div data-chapter-toolbar className="flex flex-wrap items-center gap-1.5">
-          <button onClick={markAllRead} className="btn-key">{tr('Mark all read')}</button>
-          <button onClick={flipOrder} className="btn-key">{asc ? tr('Oldest') : tr('Newest')}</button>
-          {/* The group filter and the ghost switch live in a sheet; the count of active choices is a tiny
-              badge on the chip, not ` · {n}` text, which is what pushed the row past 358 px. Rendered only
-              when there is something to filter by. */}
-          {(groupNames.length > 0 || hasGhosts) && (
-            <button onClick={() => setFilterOpen(true)} aria-haspopup="dialog" className={`btn-key relative ${activeFilters > 0 ? 'btn-key-accent' : ''}`}>
-              {tr('Filter')}
-              {activeFilters > 0 && (
-                <span data-testid="filter-count" className="absolute -end-1.5 -top-1.5 grid h-4 min-w-4 place-items-center rounded-[4px] bg-accent px-[3px] text-[10px] font-bold leading-none text-black">{activeFilters}</span>
-              )}
-            </button>
-          )}
-          {/* A mode, not a filter: the library's chip, so the two select modes are one habit. */}
-          <button onClick={() => { setSelecting((v) => !v); clearPicks(); }} className={`btn-key whitespace-nowrap ${selecting ? 'btn-key-accent' : ''}`}>
-            {selecting ? tr('Done') : tr('Select')}
-          </button>
-          {/* #214: the rows in columns, or one list the page's width so a long title is read whole. From lg up, where the
-              columns are; the Library's own Layout control, so the two read as one habit (lib/chapterView.ts). */}
-          <div className="ms-auto hidden lg:block" data-chapter-view={view}>
-            <Segmented square label={tr('Layout')} value={view} onChange={(v) => { setView(v); setChapterView(v); }}
-              options={[
-                { value: 'columns', label: tr('Columns'), icon: <IcGrid aria-hidden width={15} height={15} /> },
-                { value: 'list', label: tr('List'), icon: <IcRows aria-hidden width={15} height={15} /> },
-              ]} />
-          </div>
-        </div>
-      </div>
+      <ChapterToolbar onDevice={onDevice} hasCopies={downloaded.size > 0} toggleDevice={toggleDevice}
+        asc={asc} flipOrder={flipOrder} markAllRead={markAllRead} hasFilters={groupNames.length > 0 || hasGhosts}
+        activeFilters={activeFilters} openFilters={() => setFilterOpen(true)} selecting={selecting}
+        toggleSelect={() => { setSelecting((v) => !v); clearPicks(); }} view={view} setView={setView} />
       {onDevice && books?.content.length === 0 && <p className="py-3 text-sm text-fog-400">{tr('No downloads yet')}</p>}
       {group !== ALL_GROUPS && (
         <p className="mb-2 text-xs text-fog-500">
@@ -2183,76 +2296,11 @@ function SeriesInner() {
     </div>
   );
 
-  // The banner dims as the page scrolls away from it (UI refresh), and stays still under Reduce effects or reduced
-  // motion. Both switches read on every render, in this order (effects.test.ts).
-  const plain = useReduceEffects();
-  const still = useReducedMotion();
-  const reduced = plain || !!still;
-  const { scrollY } = useScroll();
-  const artDim = useTransform(scrollY, [0, 420], [1, 0.35]);
-  // Its art starts at the top of the window: the desktop top bar is see-through over it (lib/overArt.ts).
-  useArtUnderChrome();
-
   // Room under the last rows while the bar is up: on a phone that is the bar (three rows of chips at
   // 390 px) plus the nav it now sits on, so pb-24 left the last two chapters unreachable. SelectBarRoom, at the end.
   return (
     <div className="relative min-h-screen-d">
-      {/* sticky back bar on a phone; on a desktop the back key floats over the art, under the top bar (UI refresh) */}
-      {/* `top` clears the top bar: the hero's `under-topbar` margin collapses through this page's root, which therefore
-          starts under the bar too. */}
-      {/* A phone's bar is clear over the cover, and glass with the title once the cover's own title has scrolled under it
-          (UI refresh, phone). It was a fade to transparent the whole way down, and the reading button scrolling under it
-          showed through, as if the two had collided. */}
-      <div data-series-bar={!wide && titleOut ? 'glass' : 'clear'}
-        className={`safe-top sticky top-0 z-30 flex items-center gap-2 px-4 pb-3 transition-[background-color,box-shadow] duration-200 lg:absolute lg:start-0 lg:top-[calc(var(--topbar-h)+1rem)] lg:z-20 lg:p-0 ${!wide && titleOut ? 'glass-strong shadow-[0_1px_0_rgb(255_255_255/0.06)]' : ''}`}>
-        <button onClick={back} aria-label={tr('Back')} className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ink-800/70 text-fog-100 backdrop-blur lg:border lg:border-white/15 lg:bg-black/40">
-          <IcChevronLeft width={22} height={22} className="rtl:-scale-x-100" />
-        </button>
-        <span aria-hidden={!titleOut} className={`truncate text-sm font-medium text-fog-100 transition-opacity duration-200 lg:hidden ${titleOut ? 'opacity-100' : 'opacity-0'}`}>{title}</span>
-      </div>
-
-      {/* banner — real art pulled from the internet (AniList), else the one the server made from the series' own pages
-          (v0.51.0), genre-banner fallback. A real banner is shown sharp (v0.53.0: it was blurred like the stand-in
-          cover); a series without one keeps the blurred wash of its cover. The gradients below keep the title readable. */}
-      {/* UI refresh: the window's whole width from its top edge, under the see-through top bar (lib/overArt.ts), the
-          automatic banner as whole strips (components/MosaicArt.tsx), dimming as the page scrolls away from it. */}
-      {/* A phone's hero is the cover itself (UI refresh, phone): a 2:3 cover the screen's width is the shape of a phone held
-          upright, so it fills the hero edge to edge with real art. The banner is 4.75:1, and a phone showed a slice of its
-          middle in a 288-px strip, with the cover and a four-line title squeezed beside it. */}
-      <div data-series-hero className="bleed-lg under-topbar relative h-[min(150vw,82svh)] overflow-hidden max-lg:-mt-[58px] lg:h-[min(56vh,34rem)]">
-        {series && <motion.div className="absolute inset-0" style={{ opacity: reduced ? 1 : artDim }}>{wide ? <HeroArt series={series} version={series.artVersion} banner className="absolute inset-0" /> : <PhoneHeroCover id={id} version={series.artVersion} still={reduced} />}</motion.div>}
-        {/* A phone's art is shown, so a short scrim under the bar and a fade at the foot for the title: the desktop's wash
-            darkened all of it. */}
-        <div className="absolute inset-x-0 top-0 h-32 bg-linear-to-b from-black/55 to-transparent lg:hidden" />
-        <div className="absolute inset-x-0 bottom-0 h-[62%] bg-linear-to-t from-ink-950 via-ink-950/55 to-transparent lg:hidden" />
-        <div className="absolute inset-0 hidden bg-linear-to-t from-ink-950 via-ink-950/65 to-ink-950/30 lg:block" />
-        <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(85% 95% at 22% 0%, rgb(var(--cover, 124 92 255) / 0.32), transparent 62%)' }} />
-        {/* a phone's title, on the cover's foot (UI refresh, phone) */}
-        <motion.div initial={reduced ? false : { opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.08, ease: [0.22, 0.61, 0.36, 1] }}
-          data-series-phone-title className="absolute inset-x-0 bottom-0 px-4 pb-3 lg:hidden">
-          {meta?.status && (
-            <span className="mb-2 inline-block rounded-md bg-white/15 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-white backdrop-blur rtl:tracking-normal">{statusText(meta.status)}</span>
-          )}
-          {/* The cover above is the hero and carries its own lettering: the styled title, never the logo (HeroTitle). */}
-          <HeroTitle series={series ?? { id, name: title, metadata: {} }} title={title} headingRef={heroTitleRef} logo={false} />
-          <div className="mt-2">{Meta}</div>
-        </motion.div>
-        {/* desktop title-over-art (Jellyfin style) — offset to the right of the floating poster */}
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, delay: 0.08, ease: [0.22, 0.61, 0.36, 1] }}
-          className="pointer-events-none absolute inset-x-0 bottom-0 hidden flex-col justify-end p-8 lg:flex lg:ps-[calc(var(--rail-w)+2rem+288px)]">
-          {meta?.status && (
-            <div className="mb-2 flex items-center gap-2">
-              {/* A status, so a squared tag (noPills.test.ts), not the filter chip's capsule. */}
-              <span data-series-status className="rounded-md bg-white/10 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-fog-100 backdrop-blur rtl:tracking-normal">{statusText(meta.status)}</span>
-            </div>
-          )}
-          {/* Hidden under 1024 px by CSS, and `logo={wide}` so a phone does not download the logo it never shows. */}
-          <HeroTitle series={series ?? { id, name: title, metadata: {} }} title={title} logo={wide} />
-          <div className="mt-2">{Meta}</div>
-          {/* The block is pointer-events-none over the banner; the chips take their taps back. */}
-          {editions && <EditionChips editions={editions} onAdd={addLanguage} className="pointer-events-auto mt-3" />}
-        </motion.div>
-      </div>
+      <SeriesBanner id={id} title={title} series={series} wide={wide} back={back} Meta={Meta} editions={editions} addLanguage={addLanguage} />
 
       {/* content */}
       <div className="px-4 lg:grid lg:grid-cols-[260px_1fr] lg:gap-8 lg:px-0">
@@ -2553,10 +2601,162 @@ function SelectBarRoom() {
     : <div aria-hidden className="h-40 lg:h-24" />;
 }
 
+// Keep the server-backed tree unmounted while offline, including all query and permission hooks.
+// A restored connection gets one chance to load the full series. Missing entries fall back in place.
+function SeriesEntry() {
+  const params = useSearchParams();
+  const id = params.get('id') || '';
+  const { user } = useAuth();
+  const offline = useOfflineStatus();
+  // Navigating between two saved series changes only the query string. Reset the active group,
+  // pager and any missing-catalog fallback before the new series paints.
+  const key = JSON.stringify([user?.id, id]);
+  if (offline) return user ? <OfflineSeries key={key} owner={user.id} id={id} canShowAll={false} /> : null;
+  return <ConnectedSeries key={key} owner={user?.id} id={id} onDevice={params.get('device') === '1'} />;
+}
+
+function ConnectedSeries({ owner, id, onDevice }: { owner?: string; id: string; onDevice: boolean }) {
+  const [missing, setMissing] = useState<'chapter' | 'series'>();
+  const onUnavailable = useCallback((hasCatalog: boolean) => setMissing(hasCatalog ? 'chapter' : 'series'), []);
+  useEffect(() => { if (!onDevice) setMissing(undefined); }, [onDevice]);
+  if (owner && onDevice && missing) {
+    return <OfflineSeries owner={owner} id={id} canShowAll={missing === 'chapter'} />;
+  }
+  return <SeriesInner onUnavailable={onUnavailable} />;
+}
+
+function OfflineSeries({ owner, id, canShowAll }: { owner: string; id: string; canShowAll: boolean }) {
+  const params = useSearchParams();
+  const { user } = useAuth();
+  const backHref = deviceLibraryHref(undefined, undefined, params.get('returnTo') ?? '');
+  const [asc, setAsc] = useState(() => chapterOrderAsc(user?.settings));
+  const { data, refetch } = useQuery({
+    queryKey: ['device-series-detail', owner, id], staleTime: 0, gcTime: 0, networkMode: 'always',
+    queryFn: () => listSeriesDownloads(id, owner),
+  });
+  useEffect(() => {
+    const refresh = () => { void refetch(); };
+    window.addEventListener('uchiyomi-offline-chapters-changed', refresh);
+    return () => window.removeEventListener('uchiyomi-offline-chapters-changed', refresh);
+  }, [refetch]);
+  const saved = useMemo(() => deviceSeries(data ?? [], owner, asc)[0], [data, owner, asc]);
+  if (!saved) return (
+    <div className="safe-top px-4 pt-6" data-device-detail>
+      <Link prefetch={false} href={backHref} className="btn-key"><IcChevronLeft width={16} height={16} />{tr('Library')}</Link>
+      {data && <p className="mt-6 text-fog-400">{tr('No downloads yet')}</p>}
+    </div>
+  );
+  return <SavedSeriesDetail saved={saved} asc={asc} flipOrder={() => setAsc(!asc)} backHref={backHref} canShowAll={canShowAll} />;
+}
+
+function SavedSeriesDetail({ saved, asc, flipOrder, backHref, canShowAll }: {
+  saved: DeviceSeries; asc: boolean; flipOrder: () => void; backHref: string; canShowAll: boolean;
+}) {
+  const { user } = useAuth();
+  const router = useRouter();
+  const { id } = saved;
+  const back = () => window.history.length > 1 ? router.back() : router.replace(backHref);
+  const [group, setGroup] = useState(ALL_GROUPS);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [view, setView] = useState(chapterViewOn);
+  const [compact] = useState(compactChaptersOn);
+  const [page, setPage] = useState<number | null>(null);
+  const chaptersTop = useRef<HTMLDivElement>(null);
+  const wide = useWideViewport();
+  const nativeSide = useNativeSidebar();
+  const ctaRef = useRef<HTMLDivElement>(null);
+  const ctaOut = useOutOfView(ctaRef, nativeSide ? '-64px 0px 0px 0px' : '-64px 0px -160px 0px');
+
+  const meta = saved.metadata;
+  const { resume, title, chapters, unread } = saved;
+  const read = chapters.length - unread;
+  const progressText = readCountText(read, chapters.length);
+  const openReader = () => { if (resume) router.push(deviceReaderHref(resume.bookId)); };
+  const groupNames = useMemo(() => chapterGroups(chapters), [chapters]);
+  const rows = useMemo(() => chapters.filter(c => matchesGroup(c, group)).map(copy => ({
+    kind: 'book' as const, book: savedChapterBook(copy), copy,
+  })), [chapters, group]);
+  const size = pageSizeFor(showAllChaptersOn(user?.settings), rows.length);
+  const pages = pageCount(rows.length, size);
+  const start = pageOf(rows, row => row.book.id === resume?.bookId, size);
+  const shownPage = clampPage(page ?? start, rows.length, size);
+  const pager = pages > 1 && <ChapterPager page={shownPage} pages={pages} rows={rows} asc={asc}
+    onPage={index => { setPage(index); chaptersTop.current?.scrollIntoView({ block: 'start' }); }} />;
+  const author = meta?.author || meta?.publisher;
+  const volumes = chapters.filter(c => isVolumeName(c.title)).length > chapters.length / 2;
+  const bits = [
+    author && <span className="text-fog-300">{tr('by {author}', { author: `\u2068${author}\u2069` })}</span>,
+    meta?.status && <span className="capitalize">{statusText(meta.status)}</span>,
+    bookCountText(chapters.length, volumes),
+    unread > 0 && <span className="text-accent">{tr('{n} unread', { n: unread })}</span>,
+  ].filter(Boolean);
+  const disabled = () => {};
+  const favourite = (compact: boolean) => <SeriesKey icon={<IcHeart width={20} height={20} />} label={tr('Favourite')} compact={compact} disabled onClick={disabled} />;
+  const more = (compact: boolean) => <SeriesKey icon={<IcMore width={20} height={20} />} label={tr('More')} compact={compact} disabled onClick={disabled} />;
+
+  return (
+    <div data-device-detail className="relative min-h-screen-d">
+      <SeriesBanner id={id} title={title} saved={saved} wide={wide} back={back} Meta={<SeriesMeta metaBits={bits} />} />
+      <div className="px-4 lg:grid lg:grid-cols-[260px_1fr] lg:gap-8 lg:px-0">
+        <div className="relative z-10 lg:-mt-48 lg:sticky lg:top-[calc(var(--topbar-h)+1rem)] lg:self-start">
+          {wide && <DeviceCover chapter={saved.cover} online={false} className="aspect-[2/3] w-full rounded-2xl border border-ink-600 shadow-lift" />}
+          <div className="mt-4 flex flex-col gap-2.5">
+            <div ref={ctaRef}><ContinueButton label={resume?.label ?? tr('Nothing to read yet')} disabled={!resume} onOpen={openReader} /></div>
+            {resume?.caption && <p data-continue-caption className="-mt-1 truncate text-center text-xs text-fog-500">{resume.caption}</p>}
+            {progressText && <ReadProgress read={read} total={chapters.length} text={progressText} />}
+            <div data-series-keys className="mt-0.5 grid auto-cols-fr grid-flow-col gap-1.5">
+              {favourite(false)}
+              <SeriesKey icon={<IcDownload width={20} height={20} />} label={tr('Offline')} name={tr('Manage downloads')} onClick={() => router.push('/downloads/')} />
+              <SeriesKey icon={<IcListAdd />} label={tr('List')} disabled onClick={disabled} />
+              {more(false)}
+            </div>
+          </div>
+        </div>
+        <div className="mt-7 flex min-w-0 flex-col gap-4 lg:mt-4">
+          {!!meta?.genres?.length && (
+            <div className="-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:overflow-visible lg:px-0">
+              {meta.genres.slice(0, 8).map(g => <span key={g} className="chip shrink-0 text-xs" aria-disabled>{g}</span>)}
+            </div>
+          )}
+          {meta?.summary && (
+            <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)} className="max-w-3xl text-start text-sm leading-relaxed text-fog-300">
+              <span className={expanded ? '' : 'line-clamp-3 lg:line-clamp-4'}>{meta.summary}</span>
+            </button>
+          )}
+          <div ref={chaptersTop} className="scroll-mt-20">
+            <ChapterToolbar onDevice offline={!canShowAll} toggleDevice={() => router.replace('/series/?id=' + encodeURIComponent(id))}
+              asc={asc} flipOrder={() => { flipOrder(); setPage(null); }} hasFilters={groupNames.length > 0}
+              activeFilters={group === ALL_GROUPS ? 0 : 1} openFilters={() => setFilterOpen(true)} view={view} setView={setView} />
+            {group !== ALL_GROUPS && (
+              <p className="mb-2 text-xs text-fog-500">{tr('{n} of {m} chapters match', { n: rows.length, m: chapters.length })}</p>
+            )}
+            {pager}
+            <div className={chapterRowsClass(view)} data-chapter-rows={view}>
+              {pageSlice(rows, shownPage, size).map(({ book, copy }) => (
+                <ChapterRow key={book.id} book={book} localCopy={copy} downloaded compact={compact} />
+              ))}
+            </div>
+            {pager}
+          </div>
+        </div>
+      </div>
+      {filterOpen && <ChapterFilterSheet groupNames={groupNames} group={group}
+        onGroup={value => { setGroup(value); setPage(null); setFilterOpen(false); }}
+        hasGhosts={false} showGhosts={false} onToggleGhosts={disabled} onClose={() => setFilterOpen(false)} />}
+      <ContinueBar shown={!wide && ctaOut}>
+        <ContinueButton compact label={resume?.label ?? tr('Nothing to read yet')} disabled={!resume} onOpen={openReader} />
+        {favourite(true)}{more(true)}
+      </ContinueBar>
+      <div aria-hidden className="h-20 lg:hidden" />
+    </div>
+  );
+}
+
 export default function SeriesPage() {
   return (
     <Suspense fallback={<div className="min-h-screen-d" />}>
-      <SeriesInner />
+      <SeriesEntry />
     </Suspense>
   );
 }

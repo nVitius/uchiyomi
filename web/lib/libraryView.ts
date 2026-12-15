@@ -18,12 +18,12 @@ export function deviceOnly(params: Pick<URLSearchParams, 'get'>) {
 }
 
 /** Keep the search, order and server filters for the return trip. */
-export function deviceParams(current: string, seriesId?: string, search?: string) {
+export function deviceParams(current: string, search?: string) {
   const params = new URLSearchParams(current);
   params.delete('view');
   params.delete('folder');
   params.set('device', '1');
-  if (seriesId) params.set('series', seriesId); else params.delete('series');
+  params.delete('series');
   if (search !== undefined) {
     if (search) params.set('q', search); else params.delete('q');
   }
@@ -31,7 +31,12 @@ export function deviceParams(current: string, seriesId?: string, search?: string
 }
 
 export function deviceLibraryHref(seriesId?: string, search?: string, current = ''): string {
-  return `/library/?${deviceParams(current, seriesId, search)}`;
+  const query = deviceParams(current, search);
+  if (!seriesId) return `/library/?${query}`;
+  // Only carry Library parameters, never a caller-supplied destination.
+  const detail = new URLSearchParams({ id: seriesId, device: '1' });
+  if (query.size > 1) detail.set('returnTo', query.toString());
+  return `/series/?${detail}`;
 }
 
 /**

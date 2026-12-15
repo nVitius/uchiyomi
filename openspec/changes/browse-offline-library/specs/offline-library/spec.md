@@ -8,6 +8,21 @@ Library SHALL offer an On this device filter within Series on clients supporting
 - **THEN** the shared Library layout shows matching saved series belonging to that account only
 - **AND** distinct series with the same title remain separate
 
+#### Scenario: Switch the collection in place
+- **WHEN** a connected reader toggles On this device
+- **THEN** the search field, toolbar and grid remain mounted
+- **AND** server filters remain visible and disabled while showing local copies
+
+#### Scenario: Reveal saved adult series
+- **WHEN** the server has classified a saved series as hidden by default for this reader
+- **THEN** the local shelf excludes it from results and counts until the reader enables Show 18+ where permitted
+- **AND** switching the reveal works without connectivity
+
+#### Scenario: Refresh an older download
+- **WHEN** a reader visits Library online with a saved series that lacks metadata
+- **THEN** the client may refresh authorized series details without downloading pages again
+- **AND** the refresh preserves progress and cannot recreate removed chapters
+
 #### Scenario: Artwork is unavailable
 - **WHEN** a saved series has no cached thumbnail and the server is unavailable
 - **THEN** a saved page can supply its artwork without waiting for the server
@@ -24,6 +39,11 @@ A device series SHALL show saved chapters in the reader's preferred display orde
 - **WHEN** the reader opens a series with On this device enabled
 - **THEN** the chapter list, Continue and Next use only saved chapters
 - **AND** the reader may turn the filter off while online to see the full chapter list
+
+#### Scenario: Choose a chapter without connectivity
+- **WHEN** a reader opens a saved series offline
+- **THEN** the same Series route, header, chapter controls, rows and pagination show the available local data
+- **AND** actions requiring the server are disabled while local order and reading controls remain usable
 
 #### Scenario: A reader returns to the full catalog
 - **WHEN** the reader disables On this device
