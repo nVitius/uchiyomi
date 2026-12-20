@@ -6,7 +6,7 @@ This experimental source beta integrates the SwiftUI/WKWebView client from [PR #
 
 ## Compatible server
 
-Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native background downloads, native push and App Store distribution are outside this candidate.
+Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native push and App Store distribution are outside this candidate.
 
 When the app asks you to sign in, check the server address below the Uchiyomi logo. Tap the address to choose another server, or tap **Sign in** to continue. iOS opens the selected HTTPS site in a system sign-in sheet, where Passwords can suggest credentials saved for the site. Complete any two-factor prompt, check the account shown under **Continue as**, and tap to return to the reader. An existing browser session can take you directly to the account confirmation. Cancelling returns you to the app's sign-in screen.
 
@@ -78,7 +78,7 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Download chapters using the existing offline controls. Wait for completion before disconnecting.
+3. Select **Offline** on a series and choose chapters. Keep the app open until the chapters are queued. iOS can transfer them while the phone is locked. Reopen Uchiyomi to finish saving the chapters before reading offline.
 4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
 
 Safari/PWA downloads live in separate storage. An expired offline identity or sign-out requires online sign-in again. Removing the app or its website data can remove local downloads; the server remains the durable library copy.
@@ -98,6 +98,24 @@ The platform-independent `NavigationTransport` keeps routing and account checks 
 The navigation capability stays at version 2. The host checks the origin, main frame, document and session identities, revisions, action IDs and image dimensions before acknowledging a presentation. Web controls remain available until that acknowledgement and return on disconnect or reset. Browser and PWA navigation are unchanged. Physical Duo acceptance includes folding, rotation and safe-area checks.
 
 On a full launch or server selection, the app checks the manifest. Changed assets are staged separately, hash-checked, and activated atomically only after the complete inventory is verified again. Foreground resume does not replace the interface mid-chapter. A compatible previous generation remains available if downloading fails or the new interface cannot acknowledge startup. A reachable server declaring an incompatible protocol/schema cannot be used through a saved older frontend. That refusal is stored across cache instances and app restarts, blocks manual Restore too, and clears only after a validated compatible server manifest. Normal offline fallback remains available when no incompatibility has been recorded. Offline launch revalidates the saved inventory and hashes too.
+
+## Lock Screen download progress
+
+The reader checks up to 128 transfers per local status request on wrappers advertising `__UCHIYOMI_BATCH_TRANSFER_STATUS__`. Each request is scoped to the current server and account. Older wrappers still support individual checks. Each chapter retains its own transfer, retry handle and server grant.
+
+Several chapters can transfer at once, so received bytes can increase before the first chapter finishes. When you return to **Offline**, the counters may take a moment to catch up. Leave the app open to finish saving completed chapters. For a batch already accepted by iOS, the reader continues checking the same transfers and falls back to individual status checks if a batch check fails.
+
+Start a chapter or series download in the app. Once the reader hands chapters to iOS, a single Live Activity shows chapter transfers and received bytes on the Lock Screen. Only a fully transferred chapter counts toward the completed chapter total.
+
+On iOS 26 and later, a new download started in the foreground can show **Tracking downloads**. This uses Apple's [continued processing](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados) to check the background session about every five seconds while the reader is in the background. The system controls how often the display changes. Stopping tracking on the Lock Screen or having iOS end the task leaves the downloads running. Use the controls on **Offline** to manage the downloads themselves.
+
+For CBZ and ZIP chapters, the server uses the archive directory to send the exact transfer size in `Content-Length`. **Tracking downloads** uses the byte total when all sizes are available. If some chapters are still waiting for a size when others start transferring, the bar gives every chapter equal weight and counts the measured fraction of each one. It keeps that scale for the rest of the batch. A chapter without a known size contributes to the bar only when it finishes.
+
+On earlier iOS versions or when iOS declines the request, **Uchiyomi downloads** shows updates as iOS delivers them. After 90 seconds without new progress, the activity shows the time of the last update. Open Uchiyomi to refresh the counts and import transferred chapters into the offline library.
+
+The activity shows counts without series titles, server addresses or account names. Dismissing it or disabling Live Activities in iOS settings leaves the transfers running. Swiping the app away from the app switcher cancels ongoing iOS transfers. AltStore users should keep the **DownloadWidget** extension when installing the IPA to see Lock Screen progress.
+
+For device testing, add `UCHI_TRACKING_DIAGNOSTICS` to the app's Swift compilation conditions to save the latest tracking event in `Library/Caches/download-tracking.json`. The file contains timing, app state and aggregate transfer counts. An `expired` event means iOS ended tracking or the user dismissed it. Check the failed chapter count separately. This diagnostic is off by default.
 
 ## Native privacy and uploads
 
