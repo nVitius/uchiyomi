@@ -11,6 +11,7 @@ export interface NavigationTransport {
   readonly offlineLibrary?: boolean;
   readonly offlineHome?: boolean;
   available(): boolean;
+  /** Notify when the host gains, loses or replaces its toolbar, even between two native placements. */
   observeAvailability(changed: () => void): () => void;
   send(message: WebNavigationMessage): void;
   subscribe(receive: (message: unknown) => void): () => void;
