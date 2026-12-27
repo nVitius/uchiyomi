@@ -1,7 +1,7 @@
-import { verify, hash } from '@node-rs/argon2';
+import { hash } from '@node-rs/argon2';
 import QRCode from 'qrcode';
 import rateLimit from '@fastify/rate-limit';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { env } from '../env';
 import { one, q, tx } from '../lib/db';
@@ -21,21 +21,19 @@ import {
   listSessions,
   lockedUntil,
   passwordError,
-  recordFailedLogin,
   resetFailedLogins,
   revokeAllSessions,
   revokeRefreshToken,
   revokeSessionForUser,
   resumeHead,
   parentHeadOf,
-  spendTotpStep,
   touchSession,
   userIdOf,
   validateRefreshToken,
   exchangeRefreshToken,
   refreshExpiresAt,
 } from '../lib/auth';
-import { generateRecoveryCodes, generateSecret, otpauthURL, recoveryCodeForm, sha256, totpStep } from '../lib/totp';
+import { generateRecoveryCodes, generateSecret, otpauthURL, sha256, totpStep } from '../lib/totp';
 import { oidcEnabled, oidcName, beginLogin, completeLogin, isAdminByGroup, type OidcClaims } from '../lib/oidc';
 import { randomBytes } from 'crypto';
 import { SESSION_COOKIE as KOMGA_SESSION_COOKIE } from '../lib/komgaSession';
@@ -45,6 +43,11 @@ import { authorizeMobileSignIn, exchangeMobileSignIn } from '../lib/mobileSignIn
 import { authMode, bootstrapSub, mayBootstrap, rescueAdmin, ssoOnly } from '../lib/authMode';
 import { applyMemberDefaults } from '../lib/memberDefaults';
 import { talkOn } from '../lib/comments';
+import {
+  checkCurrentPassword, checkSecondFactor, deviceFields, lockedRefusal, refuse, SIGN_IN_LIMIT,
+  startSession, USER_AUTH_COLS, type FullUser, type Refusal, type StartedSession,
+} from '../lib/signIn';
+import { passkeyOrigin, registerPasskeys } from './passkeys';
 import { verifyLoginPassword } from '../lib/loginPassword';
 import { profileKind, type ProfileRow } from '../lib/profiles';
 import { clientZone } from '../lib/clientAddr';
@@ -57,27 +60,8 @@ const loginBody = z.object({
   username: z.string().max(64).optional(),
   password: z.string().min(1),
   code: z.string().max(32).optional(), // TOTP or recovery code (xxxxx-xxxxx-xxxxx-xxxxx is 23)
-  deviceId: z.string().max(128).optional(),
-  deviceName: z.string().max(128).optional(),
-  // Remember on this device (lib/deviceRing.ts): this session can be taken up again here later without the password.
-  remember: z.boolean().optional(),
+  ...deviceFields,
 });
-
-interface FullUser {
-  id: string;
-  username: string | null;
-  display_name: string;
-  role: string;
-  password_hash: string;
-  disabled: boolean;
-  locked_until: string | null;
-  totp_enabled: boolean;
-  totp_secret: string | null;
-  recovery_codes: string[];
-  password_login: boolean;
-}
-const USER_AUTH_COLS =
-  'id, username, display_name, role, password_hash, disabled, locked_until, totp_enabled, totp_secret, recovery_codes, password_login';
 
 /**
  * `local`: the session was entered without a credential (lib/auth.ts withoutCredential), so the token says `loc: true`
@@ -137,11 +121,6 @@ export function _setFirstAdminPause(ms: number): void { firstAdminPauseMs = ms; 
 const usernameFor = (claims: OidcClaims): string =>
   (claims.username || claims.email?.split('@')[0] || '').replace(/[^a-zA-Z0-9._-]/g, '');
 
-/** Sign-in's per-address limit, on every route that checks a password (v0.77.1 for the three behind a session). */
-const SIGN_IN_LIMIT = { rateLimit: { max: 10, timeWindow: '5 minutes' } };
-
-const LOCKED_NOW = { error: 'locked', message: 'Account locked after too many failed attempts. Try again in 15 minutes.' };
-
 /**
  * The current password, asked for behind a session: changing it, and turning two-factor on or off. These failures
  * share the account-wide second-factor counter (recordFailedLogin), and are not checked while the account is
@@ -151,20 +130,14 @@ const LOCKED_NOW = { error: 'locked', message: 'Account locked after too many fa
  * refusal to send. Reintroduce by checking the password alone: "a session cannot guess the password" in
  * accountLock.int.test.ts is never locked.
  */
-async function currentPasswordRefusal(req: FastifyRequest, password: string): Promise<{ status: number; body: object } | null> {
+async function currentPasswordRefusal(req: FastifyRequest, password: string): Promise<Refusal | null> {
   const uid = userIdOf(req);
-  const u = await one<{ username: string | null; password_hash: string; locked_until: string | null }>(
-    'SELECT username, password_hash, locked_until FROM users WHERE id = $1', [uid]);
-  if (!u) return { status: 401, body: { error: 'wrong_password' } };
-  const lock = lockedUntil(u);
-  if (lock) return { status: 423, body: { error: 'locked', until: lock.toISOString(), message: 'Account locked after too many attempts. Try again later.' } };
-  if (!(await verify(u.password_hash, password).catch(() => false))) {
-    const nowLocked = await recordFailedLogin(uid);
-    await logAudit('login.fail', { userId: uid, username: u.username, detail: { reason: 'bad_password', route: req.url.split('?')[0], locked: nowLocked }, req });
-    return nowLocked ? { status: 423, body: LOCKED_NOW } : { status: 401, body: { error: 'wrong_password' } };
-  }
-  await resetFailedLogins(uid);
-  return null;
+  const user = await one<Pick<FullUser, 'id' | 'username' | 'password_hash' | 'locked_until'>>(
+    'SELECT id, username, password_hash, locked_until FROM users WHERE id = $1', [uid]);
+  if (!user) return { status: 401, body: { error: 'wrong_password' } };
+  const denied = lockedRefusal(user) ?? await checkCurrentPassword(req, user, password);
+  if (!denied) await resetFailedLogins(uid);
+  return denied;
 }
 
 export default async function authRoutes(app: FastifyInstance) {
@@ -183,6 +156,23 @@ export default async function authRoutes(app: FastifyInstance) {
    * running server. Reintroduce any one of them: its line in ssoOnly.int.test.ts finds it answering.
    */
   const local = !ssoOnly();
+
+  // Both first factors reach here only after any required second factor and the session write have succeeded.
+  async function signedIn(req: FastifyRequest, reply: FastifyReply, session: StartedSession) {
+    const { refresh, id, username, role, remember, via } = session;
+    reply.setCookie(REFRESH_COOKIE, refresh, cookieOptions());
+    setImgCookie(app, reply, id);
+    if (remember && !isDesktop()) {
+      const live = await validateRefreshToken(refresh);
+      if (live) await rememberSession(ensureDeviceKey(req, reply), id, live.sessionId);
+    }
+    const rescue = !local && rescueAdmin();
+    if (rescue) app.log.warn(`[auth] rescue sign-in by the admin "${username}" (AUTH_RESCUE_ADMIN)`);
+    await logAudit(rescue ? 'login.rescue' : 'login.ok', { userId: id, username, req, detail: via === 'passkey' ? { via } : undefined });
+    return reply.send({ ...signAccess(app, id, role), user: await userPayload(id), refreshExpiresAt: refreshExpiresAt() });
+  }
+  const origin = local && !isDesktop() ? passkeyOrigin(env.PUBLIC_ORIGIN) : null;
+  if (origin) await app.register(registerPasskeys, { prefix: '/auth/passkeys', origin, signedIn });
 
   // ---- first-run setup: create the very first admin from the browser, no env secret needed ----
   app.get('/api/setup/status', async () => {
@@ -228,10 +218,8 @@ export default async function authRoutes(app: FastifyInstance) {
   if (local || rescueAdmin()) app.post('/auth/login', { config: SIGN_IN_LIMIT }, async (req, reply) => {
     const parsed = loginBody.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'bad_request' });
-    const { password, code, deviceId, deviceName } = parsed.data;
+    const { password, code } = parsed.data;
     const username = (parsed.data.username || 'admin').trim();
-    const ip = clientIp(req);
-    const ua = (req.headers['user-agent'] as string) || null;
     const budget = await signInPair(req, { increment: false });
     if (!budget.isAllowed && budget.isExceeded) {
       return reply.code(429).header('Retry-After', String(budget.ttlInSeconds))
@@ -273,45 +261,9 @@ export default async function authRoutes(app: FastifyInstance) {
       await logAudit('login.blocked', { userId: user.id, username, detail: { reason: 'disabled' }, req });
       return reply.code(403).send({ error: 'disabled', message: 'This account is disabled.' });
     }
-    const lock = lockedUntil(user);
-    if (lock) return reply.code(423).send({ error: 'locked', until: lock.toISOString(), message: 'Account locked after too many attempts. Try again later.' });
-    // second factor
-    if (user.totp_enabled) {
-      if (!code) return reply.code(401).send({ error: 'totp_required' });
-      const clean = code.trim();
-      // A code is good once: its step is spent in the statement that checks it is later than the last (spendTotpStep).
-      const step = user.totp_secret ? totpStep(user.totp_secret, clean) : null;
-      let pass = step !== null && (await spendTotpStep(user.id, step));
-      const recovery = recoveryCodeForm(clean);
-      if (!pass && recovery) {
-        // Used up in the same statement that finds it, so two sign-ins racing with one code get one session.
-        const h = sha256(recovery);
-        pass = !!(await one('UPDATE users SET recovery_codes = array_remove(recovery_codes, $2) WHERE id = $1 AND $2 = ANY(recovery_codes) RETURNING id', [user.id, h]));
-      }
-      if (!pass) {
-        // A wrong code counts toward the lock exactly as a wrong password does (v0.77.1), so six digits cannot be tried
-        // for as long as the address limit allows. Reintroduce by only writing it down: "wrong second-step codes lock the
-        // account" in accountLock.int.test.ts is never locked.
-        const nowLocked = await recordFailedLogin(user.id);
-        await logAudit('login.totp_fail', { userId: user.id, username, detail: { locked: nowLocked }, req });
-        // At this point the caller proved the password; keep the second-step UX and its brute-force lock.
-        if (nowLocked) return reply.code(423).send(LOCKED_NOW);
-        return reply.code(401).send({ error: 'totp_invalid', message: 'Incorrect authentication code.' });
-      }
-    }
-
-    await resetFailedLogins(user.id);
-    const refresh = await issueRefreshToken(user.id, { deviceId, deviceName, ip, userAgent: ua, via: 'password' });
-    reply.setCookie(REFRESH_COOKIE, refresh, cookieOptions());
-    setImgCookie(app, reply, user.id);
-    if (parsed.data.remember && !isDesktop()) {
-      const live = await validateRefreshToken(refresh);
-      if (live) await rememberSession(ensureDeviceKey(req, reply), user.id, live.sessionId);
-    }
-    // A rescue sign-in is said in the log as well as written down: it is the door SSO-only mode exists to keep shut.
-    if (rescue) app.log.warn(`[auth] rescue sign-in by the admin "${username}" (AUTH_RESCUE_ADMIN)`);
-    await logAudit(rescue ? 'login.rescue' : 'login.ok', { userId: user.id, username, req });
-    return reply.send({ ...signAccess(app, user.id, user.role), user: await userPayload(user.id), refreshExpiresAt: refreshExpiresAt() });
+    const denied = lockedRefusal(user) ?? await checkSecondFactor(user, code);
+    if (denied) return refuse(req, reply, denied);
+    return signedIn(req, reply, await startSession(req, user, 'password', parsed.data));
   });
 
   // public branding + whether sign-up is open (for the login screen)
@@ -323,6 +275,7 @@ export default async function authRoutes(app: FastifyInstance) {
       // has no sign-up route at all.
       allowRegistration: !isDesktop() && local && !!s?.allow_registration,
       ...(!isDesktop() ? { mobileSignIn: true } : {}),
+      ...(origin ? { passkeyOrigin: origin } : {}),
       oidc: oidcEnabled() ? { enabled: true, name: oidcName() } : { enabled: false, name: '' },
       // v0.63.0 (#208): `oidc-only` is a sign-in screen with the provider's button alone, and `rescue` the password form
       // beside it while AUTH_RESCUE_ADMIN reopens it for one admin (components/LoginScreen.tsx).
@@ -1018,7 +971,7 @@ export default async function authRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send({ error: 'bad_request' });
     const uid = userIdOf(req);
     const refused = await currentPasswordRefusal(req, body.data.current);
-    if (refused) return reply.code(refused.status).send(refused.body);
+    if (refused) return refuse(req, reply, refused);
     const pwErr = passwordError(body.data.next);
     if (pwErr) return reply.code(400).send({ error: 'weak_password', message: pwErr });
     const token = req.cookies?.[REFRESH_COOKIE];
@@ -1061,7 +1014,7 @@ export default async function authRoutes(app: FastifyInstance) {
     // Reintroduce by dropping the check: "turning two-factor on asks for the password" in accountLock.int.test.ts
     // enables it with a wrong one.
     const refused = await currentPasswordRefusal(req, body.data.password);
-    if (refused) return reply.code(refused.status).send(refused.body);
+    if (refused) return refuse(req, reply, refused);
     const invalid = () => reply.code(400).send({ error: 'totp_invalid', message: 'Incorrect code — try again.' });
     const u = await one<{ totp_secret: string | null }>('SELECT totp_secret FROM users WHERE id = $1', [uid]);
     const step = u?.totp_secret ? totpStep(u.totp_secret, body.data.code) : null;
@@ -1083,7 +1036,7 @@ export default async function authRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send({ error: 'bad_request' });
     const uid = userIdOf(req);
     const refused = await currentPasswordRefusal(req, body.data.password);
-    if (refused) return reply.code(refused.status).send(refused.body);
+    if (refused) return refuse(req, reply, refused);
     await q("UPDATE users SET totp_enabled = false, totp_secret = NULL, recovery_codes = '{}', totp_last_step = NULL WHERE id = $1", [uid]);
     await logAudit('totp.disable', { userId: uid, req });
     return reply.send({ ok: true });

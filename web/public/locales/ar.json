@@ -2,7 +2,7 @@
   "_meta": {
     "language": "ar",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4968
+    "strings": 4977
   },
   "AniList manga URL or ID": "رابط مانغا AniList أو معرّفها",
   "Could not load the AniList link.": "تعذّر تحميل رابط AniList.",
@@ -4900,7 +4900,16 @@
   "Open sign-in again from the Uchiyomi app.": "افتح شاشة تسجيل الدخول مجددًا من تطبيق Uchiyomi.",
   "Connect to the server to sign in.": "اتصل بالخادم لتسجيل الدخول.",
   "Sign in again": "سجّل الدخول مجددًا",
-  "Sign in with your password or sign-in provider to continue.": "سجّل الدخول بكلمة المرور أو عبر موفّر تسجيل الدخول للمتابعة.",
+  "Sign in again to confirm your identity.": "سجّل الدخول مجددًا لتأكيد هويتك.",
+  "Sign in with a passkey": "تسجيل الدخول بمفتاح مرور",
+  "Passkeys": "مفاتيح المرور",
+  "Use a passkey to sign in without typing your password. You can still use your password.": "استخدم مفتاح مرور لتسجيل الدخول من دون كتابة كلمة المرور. يظل بإمكانك استخدام كلمة المرور.",
+  "Passkey name": "اسم مفتاح المرور",
+  "Create a passkey": "إنشاء مفتاح مرور",
+  "Passkey added": "تمت إضافة مفتاح المرور",
+  "Passkey removed": "تمت إزالة مفتاح المرور",
+  "That passkey is already registered.": "مفتاح المرور هذا مسجّل بالفعل.",
+  "Created {when}": "أُنشئ في {when}",
   "Hide all": "إخفاء الكل",
   "Hide every language?": "إخفاء كل اللغات؟",
   "Every language is switched off and new extensions leave it off. Then switch on the languages you read. Series stay readable, but stop updating until their language is shown again.": "تُطفأ كل اللغات وتبقى مطفأة في الإضافات الجديدة. ثم شغّل اللغات التي تقرأ بها. تبقى السلاسل قابلة للقراءة، لكنها تتوقف عن التحديث حتى تُظهر لغتها من جديد.",

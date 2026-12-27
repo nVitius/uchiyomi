@@ -72,7 +72,8 @@ database, see the recovery notes in [Contributing](../CONTRIBUTING.md#tests) bef
 > ([desktop guide](DESKTOP.md#4-connect-to-your-own-server)).
 
 **In the iPhone or iPad app**, tap **Sign in** to open your server in the iOS sign-in sheet.
-Passwords can suggest the login saved for that server. To choose another server first, tap the
+Choose **Sign in with a passkey** if you have one, complete any two-factor check and confirm **Continue as**.
+Passwords can also suggest the login saved for that server. To choose another server first, tap the
 address below the Uchiyomi logo. [iOS setup and server requirements](IOS.md#compatible-server)
 
 **Signing in with your own identity provider.** If the admin has configured OIDC, a **Continue with …** button
@@ -90,6 +91,11 @@ admin has not signed in for the first time yet. An account you already had keeps
 
 Log in with the username/password you set in `setup.sh` (the first account is `admin`). If you've turned on
 two-factor auth, you'll be asked for your 6-digit code (or a recovery code) after the password.
+
+**Sign in with a passkey** lets you choose a saved account without typing a username or password. You may
+also see passkeys in the username field's AutoFill suggestions. Use the same HTTPS address where you set up
+the passkey. You can cancel the prompt and use your password instead. Both methods ask for your second
+factor when you have one.
 
 **Creating your own account** (since v0.61.0). When the admin has turned on **Admin → Settings → Server → Open registration**,
 the sign-in form offers **Create an account** under it: a username (letters, numbers, `.`, `_` and `-`), a password
@@ -3941,6 +3947,15 @@ In **Profile → Account** (`/profile/?tab=Account`; every user has this):
   the identity you sign in with there to this account, so you can sign in with either. One identity links one account.
   On a server that signs in through its provider only, there is no password and no two-factor here: the provider has
   both.
+- **Passkeys** appear in a supported browser at the server's configured HTTPS address. Sign in to your
+  password-enabled account there, even if you usually open a profile from home. Select **Add**, give your
+  passkey a name, confirm your password and any second factor, then select **Create a passkey**. Follow the
+  prompt on your device. If you cancel, use a fresh two-factor code on your next attempt.
+  You can add more than one passkey. The list shows when you added each key and last used it.
+  **Remove** asks for the same confirmation and stops that key from signing in. You can also delete the
+  saved copy from your password manager. Revoke any sessions on a lost device under **Active sessions**.
+  Changing your own password keeps your passkeys. A password reset by an admin or profile manager, or
+  removal of the account password, revokes all of them.
 - **Two-factor authentication:** tap **Set up 2FA**, scan the QR with any authenticator app (Google
   Authenticator, Authy, 1Password…), enter a code to enable, and **save your recovery codes** (shown once).
   After that, logins ask for the 6-digit code. Disable it anytime by confirming your password.

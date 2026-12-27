@@ -17,6 +17,8 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { parse as parseYaml } from 'yaml';
 
+// Include routes available only at the configured HTTPS origin.
+process.env.PUBLIC_ORIGIN = 'https://reader.example.test';
 process.env.DATABASE_URL ||= 'postgres://unused:unused@127.0.0.1:1/unused';
 process.env.JWT_SECRET ||= 'test-secret-at-least-16-chars';
 process.env.CONFIG_DIR ||= '/tmp/uchiyomi-test-config';

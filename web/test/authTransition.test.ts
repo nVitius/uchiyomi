@@ -60,6 +60,7 @@ const response=(status=200)=>new Response(JSON.stringify({accessToken:'credentia
 
 for(const [method,args,path] of [
   ['login',['b','fixture-password'],'/auth/login'],['register',['b','fixture-password'],'/auth/register'],
+  ['loginWithPasskey',[{response:{id:'fixture'}}],'/auth/passkeys/login/verify'],
   ['firstRunSetup',['b','fixture-password'],'/api/setup'],['switchProfile',[B.id],'/auth/switch'],
   ['resumeProfile',[B.id],'/auth/resume'],['pickProfile',[B.id],'/auth/profile-login'],
 ] as const){
@@ -112,6 +113,40 @@ for(const [method,args] of [
     }finally{harness.destroyDocument();globalThis.fetch=oldFetch;}
   });
 }
+
+test('a pending passkey sign-in keeps the page anonymous and sends only the second factor on retry', async () => {
+  client.setCurrentUser(null);
+  client.setAccessToken(null);
+  const harness = provider({ previous: null }), oldFetch = globalThis.fetch;
+  const sent: { path: string; json: object }[] = [];
+  const refused = (error: string) => new Response(JSON.stringify({ error }), { status: 401 });
+  const answers = [refused('totp_required'), refused('totp_invalid'), refused('invalid_credentials'), response()];
+  globalThis.fetch = async (url, opts) => {
+    sent.push({ path: String(url).split('?')[0], json: JSON.parse(String(opts?.body)) });
+    return answers.shift()!;
+  };
+  try {
+    const login = harness.auth.loginWithPasskey;
+    const assertion = { response: { id: 'fixture' } };
+    assert.equal((await login(assertion, true)).totp, true);
+    assert.equal((await login({ code: 'bad' }, true)).error, 'Incorrect authentication code.');
+    assert.equal((await login({ code: 'expired' }, true)).restart, true);
+    assert.equal(client.getCurrentUser(), null);
+    assert.equal(client.getAccessToken(), null);
+    assert.equal(harness.state[0], 'anon');
+    assert.ok(!harness.events.includes('purge'));
+    const device = { deviceId: 'fixture-device', deviceName: 'Fixture', remember: true };
+    assert.deepEqual(sent, [
+      { path: '/auth/passkeys/login/verify', json: { ...assertion, ...device } },
+      { path: '/auth/passkeys/login/code', json: { code: 'bad', ...device } },
+      { path: '/auth/passkeys/login/code', json: { code: 'expired', ...device } },
+    ], 'no refresh or assertion replay on a sign-in refusal');
+    harness.ready.resolve({ active: { postMessage() {} } });
+    assert.equal((await login(assertion)).ok, true);
+    assert.equal(client.getCurrentUser(), B.id);
+    assert.equal(client.getAccessToken(), 'credential-b');
+  } finally { harness.destroyDocument(); globalThis.fetch = oldFetch; }
+});
 
 test('accepting the same owner keeps the document and adopts the confirmed token',async()=>{
   client.setCurrentUser(A.id);client.setAccessToken('credential-a');const harness=provider(),oldFetch=globalThis.fetch;

@@ -178,13 +178,14 @@ interface Opts {
  * The 401s that are an answer, not an expired session.
  *
  * ⚠️ `/auth/password` and `/auth/totp/disable` say 401 `{ error: 'wrong_password' }` when the CURRENT
- * password is wrong, and the login route says 401 `totp_invalid` for a bad code. Treating every 401 as "the
+ * password is wrong. Login can refuse credentials, request a second factor, or reject a code. Retrying a
+ * passkey assertion would replay a single-use challenge. Treating every 401 as "the
  * access token died" rotated the refresh cookie and re-POSTed the same wrong password a second time --
  * two attempts against the lockout counter for one press of Enter. A refusal the server spelled out is
  * final; only a bare 401 earns the refresh-and-retry. The body is read from a clone so the caller still
  * gets to read it.
  */
-const REFUSAL = /"error"\s*:\s*"(?:wrong_password|totp_invalid)"/;
+const REFUSAL = /"error"\s*:\s*"(?:wrong_password|totp_invalid|totp_required|invalid_credentials)"/;
 const isRefusal = async (res: Response): Promise<boolean> => REFUSAL.test(await res.clone().text().catch(() => ''));
 
 interface ScopedResponse { response: Response; owner: string | null; epoch: number }

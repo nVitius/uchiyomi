@@ -10,6 +10,10 @@ Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOT
 
 When the app asks you to sign in, check the server address below the Uchiyomi logo. Tap the address to choose another server, or tap **Sign in** to continue. iOS opens the selected HTTPS site in a system sign-in sheet, where Passwords can suggest credentials saved for the site. Complete any two-factor prompt, check the account shown under **Continue as**, and tap to return to the reader. An existing browser session can take you directly to the account confirmation. Cancelling returns you to the app's sign-in screen.
 
+To use a passkey, first open the server's exact HTTPS address in Safari and add one in **Profile → Account → Passkeys**.
+In the app, tap **Sign in** and choose **Sign in with a passkey** on that same site. The system sheet handles
+the passkey prompt. You still confirm the account before returning to the reader. Manage keys in the browser.
+
 The iOS app requires hosted sign-in to start a new session. If the server needs an update, tap **Try again** after updating it, or tap the server address to choose another server. An existing session can still open the reader, and downloaded chapters remain available during an offline session.
 
 `npm --prefix web run build` generates public `/mobile-assets.json` with native protocol **2**, offline database schema **2**, the web version, static files, byte sizes, hashes and deterministic build identity. A missing manifest returns JSON 404, never the HTML fallback. Both the BFF and split nginx static server support this route.
@@ -125,6 +129,9 @@ Run the existing web authentication/native/offline regression tests and BFF stat
 
 Record the IPA checksum, build number and effective signing identity with these results:
 
+- Enroll a passkey in Safari. Sign out in both Safari and the app, then sign in through the app with Apple Passwords.
+  Confirm the right account, reopen the app and check that the session persists. Remove the key in Safari and
+  verify that a fresh sign-in requires another credential.
 - Sign in with password; use a fixture account with TOTP too. Download two chapters, including one never opened before downloading.
 - Disable connectivity, force-quit and cold-launch. Read both chapters, change position, restart the app and reboot the phone; verify pages and position remain.
 - Reconnect and verify progress reaches the same server account. Interrupt/retry a download and image-chapter upload; completed data must remain intact.

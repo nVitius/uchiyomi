@@ -1,0 +1,455 @@
+// Real Fastify routes, PostgreSQL and WebAuthn verification. Only the authenticator is simulated.
+// Run with TEST_DATABASE_URL set, like mobileSignIn.int.test.ts.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import type { LightMyRequestResponse as Response } from 'fastify';
+import { cose, isoCBOR } from '@simplewebauthn/server/helpers';
+import { generateRecoveryCodes, sha256 } from '../src/lib/totp';
+
+const dsn = process.env.TEST_DATABASE_URL;
+const origin = 'https://reader.example.test:9443';
+const rpID = 'reader.example.test';
+const password = 'local-passkey-test-password';
+const random = () => randomBytes(32).toString('base64url');
+const digest = (data: string | Buffer) => createHash('sha256').update(data).digest();
+if (dsn) {
+  process.env.DATABASE_URL = dsn;
+  process.env.JWT_SECRET ||= 'test-secret-for-passkeys';
+  process.env.PUBLIC_ORIGIN = origin;
+  process.env.AUTH_MODE = 'local';
+  process.env.LOCAL_NETWORKS = '192.168.1.0/24';
+}
+
+// A discoverable ES256 credential with "none" attestation. Use a zero counter by default, as synced
+// keys can: replay rejection must come from spending the challenge, even when the counter cannot help.
+type Overrides = { origin?: string; rp?: string; crossOrigin?: boolean; uv?: boolean; counter?: number };
+function credential(userHandle: string) {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  const { COSEKEYS, COSEKTY, COSEALG, COSECRV } = cose;
+  const key = isoCBOR.encode(new Map<number, number | Buffer>([
+    [COSEKEYS.kty, COSEKTY.EC2], [COSEKEYS.alg, COSEALG.ES256], [COSEKEYS.crv, COSECRV.P256],
+    [COSEKEYS.x, Buffer.from(x!, 'base64url')], [COSEKEYS.y, Buffer.from(y!, 'base64url')],
+  ]));
+  const raw = randomBytes(32), id = raw.toString('base64url');
+  const common = { type: 'public-key', id, rawId: id, clientExtensionResults: {} };
+  function data(create: boolean, challenge: string, o: Overrides) {
+    const client = Buffer.from(JSON.stringify({ type: create ? 'webauthn.create' : 'webauthn.get', challenge, crossOrigin: o.crossOrigin, origin: o.origin ?? origin }));
+    const flags = 1 | (o.uv === false ? 0 : 4) | (create ? 0x40 : 0); // present, verified, attested credential
+    const counter = Buffer.alloc(4);
+    counter.writeUInt32BE(o.counter ?? 0);
+    const auth = Buffer.concat([digest(o.rp ?? rpID), Buffer.from([flags]), counter]);
+    return { client, auth };
+  }
+  return {
+    id, userHandle,
+    register(challenge: string, o: Overrides = {}) {
+      const { client, auth } = data(true, challenge, o);
+      const authData = Buffer.concat([auth, Buffer.alloc(16), Buffer.from([0, raw.length]), raw, key]);
+      const attestation = isoCBOR.encode(new Map<string, string | Buffer | Map<never, never>>([
+        ['fmt', 'none'], ['attStmt', new Map<never, never>()], ['authData', authData],
+      ]));
+      return { ...common, response: { clientDataJSON: client.toString('base64url'), transports: ['internal'],
+        attestationObject: Buffer.from(attestation).toString('base64url') } };
+    },
+    assertion(challenge: string, o: Overrides = {}) {
+      const { client, auth } = data(false, challenge, o);
+      const signature = sign('sha256', Buffer.concat([auth, digest(client)]), privateKey);
+      return { ...common, response: { userHandle, clientDataJSON: client.toString('base64url'),
+        authenticatorData: auth.toString('base64url'), signature: signature.toString('base64url') } };
+    },
+  };
+}
+
+// RFC 6238's SHA1 test secret.
+const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+function totp() {
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const h = createHmac('sha1', '12345678901234567890').update(step).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
+type Session = { bearer?: string; cookies?: Record<string, string> };
+const cookies = (r: Response) => Object.fromEntries(r.cookies.filter(c => c.value).map(c => [c.name, c.value]));
+function ok(r: Response) {
+  assert.equal(r.statusCode, 200, r.body);
+  return r.json();
+}
+function refused(r: Response, error?: string) {
+  assert.ok([400, 401, 403, 404, 409, 423].includes(r.statusCode), r.body);
+  if (error) assert.equal(r.json().error, error, r.body);
+  assert.equal(r.json().accessToken, undefined);
+  assert.ok(!cookies(r).yomi_rt && !cookies(r).yomi_img && !cookies(r).yomi_dev);
+}
+
+test('passkeys', { skip: !dsn }, async (t) => {
+  const { q, one, pool } = await import('../src/lib/db');
+  const { issueRefreshToken, validateRefreshToken, revokeRefreshToken, issueApiToken } = await import('../src/lib/auth');
+  const { signSessionJwt } = await import('../src/lib/profileTokens');
+  const { hash } = await import('@node-rs/argon2');
+  const passwordHash = await hash(password);
+  await (await import('../src/lib/migrate')).migrate();
+  async function mount(withAccountRoutes = false) {
+    const app = (await import('fastify')).default();
+    await app.register((await import('@fastify/rate-limit')).default, { global: false });
+    await app.register((await import('@fastify/cookie')).default);
+    await app.register((await import('@fastify/jwt')).default, { secret: process.env.JWT_SECRET! });
+    await app.register((await import('../src/routes/auth')).default);
+    if (withAccountRoutes) {
+      await app.register((await import('../src/routes/admin')).default);
+      await app.register((await import('../src/routes/personal')).default);
+    }
+    await app.ready();
+    return app;
+  }
+  const app = await mount(true);
+  const ids: string[] = [];
+  const challenges: string[] = [];
+  const agent = 'passkeys-test-' + random();
+  t.after(async () => {
+    await app.close();
+    // An unanswered sign-in challenge and a refusal before account lookup have no user_id.
+    await q('DELETE FROM passkey_challenges WHERE challenge = ANY($1::text[])', [challenges]);
+    await q('DELETE FROM audit_log WHERE user_id = ANY($1::uuid[]) OR user_agent = $2', [ids, agent]);
+    await q('DELETE FROM users WHERE id = ANY($1::uuid[])', [ids]);
+    await pool.end();
+  });
+  async function account(role = 'user') {
+    const username = 'passkey-' + random().slice(0, 12);
+    const [{ id }] = await q<{ id: string }>(
+      'INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, $1, $2, $3) RETURNING id',
+      [username, passwordHash, role],
+    );
+    ids.push(id);
+    const bearer = app.jwt.sign({ sub: id, role });
+    return { id, username, bearer, cookies: { yomi_rt: await issueRefreshToken(id, { via: 'password' }) } };
+  }
+  let peer = 1;
+  const post = (path: string, payload: object, session: Session = {}) => app.inject({
+    url: '/auth/passkeys/' + path, method: 'POST', remoteAddress: '192.168.1.' + peer++, payload,
+    headers: { origin, 'user-agent': agent, ...(session.bearer ? { authorization: 'Bearer ' + session.bearer } : {}) },
+    cookies: session.cookies,
+  });
+  const list = async (s: Session) => ok(await app.inject({
+    url: '/auth/passkeys', headers: { authorization: 'Bearer ' + s.bearer }, cookies: s.cookies,
+  })).passkeys;
+  const registration = async (s: Session, code?: string) => {
+    const r = await post('register/options', { password, code }, s);
+    const options = ok(r);
+    return { options, key: credential(options.user.id), session: { ...s, cookies: { ...s.cookies, ...cookies(r) } } };
+  };
+  const enroll = async (s: Session, code?: string) => {
+    const { options, key, session } = await registration(s, code);
+    ok(await post('register/verify', { name: 'Laptop', response: key.register(options.challenge) }, session));
+    return key;
+  };
+  const begin = async () => {
+    const r = await post('login/options', {});
+    const options = ok(r);
+    challenges.push(options.challenge);
+    assert.equal(options.rpId, rpID);
+    assert.equal(options.userVerification, 'required');
+    assert.deepEqual(options.allowCredentials ?? [], []);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.ok(r.cookies.some(c => c.value && c.httpOnly && c.secure && c.sameSite?.toLowerCase() === 'strict'));
+    return { challenge: options.challenge, cookies: cookies(r) };
+  };
+  const login = async (key: ReturnType<typeof credential>, o?: Overrides) => {
+    const start = await begin();
+    return post('login/verify', { response: key.assertion(start.challenge, o) }, start);
+  };
+  const enable2fa = async (id: string) => {
+    const codes = generateRecoveryCodes();
+    await q('UPDATE users SET totp_enabled=true, totp_secret=$2, recovery_codes=$3 WHERE id=$1', [id, secret, codes.map(sha256)]);
+    return codes;
+  };
+
+  await t.test('only the exact configured HTTPS origin, never SSO-only or rescue', async () => {
+    const { passkeyOrigin } = await import('../src/routes/passkeys');
+    for (const url of ['http://' + rpID, origin + '/reader', origin + '/?a=b', 'https://127.0.0.1', 'https://[::1]']) {
+      assert.equal(passkeyOrigin(url), null);
+    }
+    assert.equal(ok(await app.inject('/auth/config')).passkeyOrigin, origin);
+    for (const from of [undefined, 'https://' + rpID, 'https://other.example.test', 'null']) {
+      const r = await app.inject({ method: 'POST', url: '/auth/passkeys/login/options', payload: {},
+        headers: { host: rpID, ...(from ? { origin: from } : {}) } });
+      assert.equal(r.statusCode, 403, r.body);
+    }
+    const crossSite = await app.inject({ method: 'POST', url: '/auth/passkeys/login/options', payload: {},
+      headers: { origin, 'sec-fetch-site': 'cross-site' } });
+    assert.equal(crossSite.statusCode, 403);
+    const { env } = await import('../src/env');
+    try {
+      for (const mode of ['http', 'oidc-only', 'rescue']) {
+        env.PUBLIC_ORIGIN = mode === 'http' ? 'http://' + rpID : origin;
+        process.env.AUTH_MODE = mode === 'http' ? 'local' : 'oidc-only';
+        if (mode === 'rescue') process.env.AUTH_RESCUE_ADMIN = 'admin';
+        const disabled = await mount();
+        try {
+          assert.equal(ok(await disabled.inject('/auth/config')).passkeyOrigin, undefined, mode);
+          for (const path of ['login/options', 'register/options']) {
+            const r = await disabled.inject({ url: '/auth/passkeys/' + path, method: 'POST', headers: { origin: env.PUBLIC_ORIGIN }, payload: {} });
+            assert.equal(r.statusCode, 404, mode + ': ' + r.body);
+          }
+        } finally { await disabled.close(); }
+      }
+    } finally {
+      env.PUBLIC_ORIGIN = origin;
+      process.env.AUTH_MODE = 'local';
+      delete process.env.AUTH_RESCUE_ADMIN;
+    }
+  });
+
+  await t.test('management requires the matching credential session, password and any second factor', async () => {
+    const me = await account(), other = await account();
+    const api = await issueApiToken(me.id, 'reader', ['write'], null);
+    const local = signSessionJwt(app, { sub: me.id, role: 'user' }, 300, true);
+    const switched = { yomi_rt: await issueRefreshToken(me.id, { via: 'switch' }) };
+    for (const s of [{ bearer: me.bearer }, { bearer: me.bearer, cookies: other.cookies },
+      { bearer: api.token, cookies: me.cookies }, { bearer: local, cookies: switched }, { bearer: me.bearer, cookies: switched }]) {
+      refused(await post('register/options', { password }, s), 'credential_required');
+      refused(await app.inject({ url: '/auth/passkeys', remoteAddress: '192.168.1.10',
+        headers: { authorization: 'Bearer ' + s.bearer }, cookies: s.cookies }), 'credential_required');
+    }
+    refused(await post('register/options', { password: 'wrong' }, me), 'wrong_password');
+    const [add, remove, spare] = await enable2fa(me.id);
+    refused(await post('register/options', { password }, me), 'totp_required');
+    refused(await post('register/options', { password, code: 'invalid' }, me), 'totp_invalid');
+    const key = await enroll(me, add);
+    const [record] = await list(me);
+    assert.equal(record.name, 'Laptop');
+    assert.ok(Date.parse(record.createdAt));
+    assert.equal(record.lastUsedAt, null);
+    assert.deepEqual(await list(other), []);
+    const id = record.id;
+    refused(await post('remove', { id, password }, other), 'not_found');
+    refused(await post('remove', { id, password: 'wrong', code: remove }, me), 'wrong_password');
+    refused(await post('remove', { id, password }, me), 'totp_required');
+    refused(await post('remove', { id, password, code: add }, me), 'totp_invalid');
+    const pending = await login(key);
+    refused(pending, 'totp_required');
+    ok(await post('remove', { id, password, code: remove }, me));
+    assert.deepEqual(await list(me), []);
+    refused(await login(key), 'invalid_credentials');
+    refused(await post('login/code', { code: spare }, { cookies: cookies(pending) }), 'invalid_credentials');
+  });
+
+  await t.test('an OIDC-created account needs a real local password, a linked account already has one', async () => {
+    const admin = await account('admin'), me = await account();
+    await q("UPDATE users SET oidc_issuer = 'https://provider.test', oidc_sub = id::text WHERE id = $1", [me.id]);
+    assert.deepEqual(await list(me), []);
+    await q("UPDATE users SET auth_kind = 'oidc' WHERE id = $1", [me.id]);
+    const oidc = { bearer: me.bearer, cookies: { yomi_rt: await issueRefreshToken(me.id, { via: 'oidc' }) } };
+    refused(await app.inject({ url: '/auth/passkeys', headers: { authorization: 'Bearer ' + me.bearer },
+      cookies: oidc.cookies }), 'credential_required');
+    refused(await post('register/options', { password }, oidc), 'credential_required');
+    ok(await app.inject({ method: 'PATCH', url: '/api/admin/users/' + me.id, payload: { password },
+      headers: { authorization: 'Bearer ' + admin.bearer }, cookies: admin.cookies }));
+    const fresh = { bearer: me.bearer, cookies: { yomi_rt: await issueRefreshToken(me.id, { via: 'oidc' }) } };
+    ok(await login(await enroll(fresh)));
+  });
+
+  await t.test('the routes that check a password or code have the per-address sign-in limit', async () => {
+    const me = await account();
+    for (const path of ['register/options', 'remove', 'login/code']) {
+      const send = () => app.inject({ url: '/auth/passkeys/' + path, method: 'POST', remoteAddress: '203.0.113.42',
+        headers: { origin, authorization: 'Bearer ' + me.bearer }, cookies: me.cookies, payload: {} });
+      for (let i = 0; i < 10; i++) refused(await send());
+      assert.equal((await send()).statusCode, 429, path);
+    }
+  });
+
+  await t.test('registration is discoverable and bound to the verified account, session and challenge', async () => {
+    const me = await account(), other = await account();
+    for (const wrong of [{ origin: 'https://' + rpID }, { rp: 'example.test' }, { crossOrigin: true }, { uv: false }, { resident: false }]) {
+      const { options, key, session } = await registration(me);
+      const response = key.register(options.challenge, wrong);
+      if (wrong.resident === false) response.clientExtensionResults = { credProps: { rk: false } };
+      refused(await post('register/verify', { name: 'Bad', response }, session), 'invalid_passkey');
+    }
+    const { options, key, session } = await registration(me);
+    assert.equal(options.rp.id, rpID);
+    assert.equal(options.authenticatorSelection.residentKey, 'required');
+    assert.equal(options.authenticatorSelection.userVerification, 'required');
+    assert.notEqual(Buffer.from(options.user.id, 'base64url').toString(), me.id);
+    const payload = { name: 'First', response: key.register(options.challenge) };
+    refused(await post('register/verify', payload, me), 'invalid_passkey');
+    refused(await post('register/verify', payload, { bearer: other.bearer, cookies: { ...session.cookies, ...other.cookies } }), 'invalid_passkey');
+    const sameUser = await registration(me);
+    const yomi_rt = await issueRefreshToken(me.id, { via: 'password' });
+    refused(await post('register/verify', { name: 'Changed session', response: key.register(sameUser.options.challenge) },
+      { bearer: me.bearer, cookies: { ...sameUser.session.cookies, yomi_rt } }), 'invalid_passkey');
+    assert.deepEqual(await list(me), []);
+    assert.deepEqual(await list(other), []);
+    const enrolled = await enroll(me);
+    const next = await registration(me);
+    assert.equal(next.options.user.id, enrolled.userHandle);
+    assert.equal(next.options.excludeCredentials[0].id, enrolled.id);
+    ok(await post('register/verify', { name: 'Second', response: next.key.register(next.options.challenge) }, next.session));
+    // A different credential on the same challenge is a replay, even if the ID itself is unused.
+    refused(await post('register/verify', { name: 'Reused', response: key.register(next.options.challenge) }, next.session), 'invalid_passkey');
+    const cross = await registration(other);
+    assert.notEqual(cross.options.user.id, enrolled.userHandle);
+    refused(await post('register/verify', { name: 'Duplicate', response: enrolled.register(cross.options.challenge) }, cross.session), 'passkey_exists');
+    assert.equal((await list(me)).length, 2);
+    assert.deepEqual(await list(other), []);
+  });
+
+  await t.test('an enrollment survives browser refresh but expires and cannot outlive its session', async () => {
+    const me = await account();
+    const add = ({ options, key, session }: Awaited<ReturnType<typeof registration>>) =>
+      post('register/verify', { name: 'Phone', response: key.register(options.challenge) }, session);
+    const expired = await registration(me);
+    await q('UPDATE passkey_challenges SET expires_at=now() WHERE challenge=$1', [expired.options.challenge]);
+    refused(await add(expired), 'invalid_passkey');
+    const rotating = await registration(me);
+    const refresh = await app.inject({ method: 'POST', url: '/auth/refresh', cookies: me.cookies });
+    const rotated = { bearer: ok(refresh).accessToken, cookies: cookies(refresh) };
+    ok(await add({ ...rotating, session: { ...rotated, cookies: { ...rotating.session.cookies, ...rotated.cookies } } }));
+    const stale = await registration(rotated);
+    await revokeRefreshToken(rotated.cookies.yomi_rt);
+    refused(await add(stale), 'credential_required');
+  });
+
+  await t.test('a valid assertion needs the right origin, RP, challenge, browser, handle and user verification', async () => {
+    const me = await account(), key = await enroll(me);
+    for (const wrong of [{ origin: 'https://' + rpID }, { rp: 'example.test' }, { crossOrigin: true }, { uv: false }]) {
+      refused(await login(key, wrong), 'invalid_credentials');
+    }
+    for (const bad of ['challenge', 'signature', 'handle', 'cookie', 'expired']) {
+      const start = await begin();
+      const response = key.assertion(bad === 'challenge' ? random() : start.challenge);
+      if (bad === 'signature') response.response.signature = random();
+      if (bad === 'handle') response.response.userHandle = random();
+      if (bad === 'expired') await q("UPDATE passkey_challenges SET expires_at=now() - interval '1 second' WHERE challenge=$1", [start.challenge]);
+      refused(await post('login/verify', { response }, bad === 'cookie' ? {} : start), 'invalid_credentials');
+      if (bad === 'challenge') {
+        // The rejected response must have spent this challenge as well.
+        refused(await post('login/verify', { response: key.assertion(start.challenge) }, start), 'invalid_credentials');
+      }
+    }
+    const { options, session } = await registration(me);
+    refused(await post('login/verify', { response: key.assertion(options.challenge) }, session), 'invalid_credentials');
+    assert.equal((await list(me))[0].lastUsedAt, null);
+    ok(await login(key, { counter: 5 }));
+    refused(await login(key, { counter: 5 }), 'invalid_credentials');
+    ok(await login(key, { counter: 6 }));
+  });
+
+  await t.test('one assertion opens one ordinary session, eligible to approve the app', async () => {
+    const me = await account(), key = await enroll(me);
+    const start = await begin();
+    const response = key.assertion(start.challenge);
+    const verify = () => post('login/verify', { response, deviceId: 'web', remember: true }, start);
+    const results = await Promise.all([verify(), verify()]);
+    assert.equal(results.filter(r => r.statusCode === 200).length, 1);
+    const success = results.find(r => r.statusCode === 200)!;
+    refused(results.find(r => r !== success)!, 'invalid_credentials');
+    assert.equal(ok(success).user.id, me.id);
+    const browser = cookies(success);
+    assert.ok(browser.yomi_dev && browser.yomi_img);
+    const session = await validateRefreshToken(browser.yomi_rt);
+    assert.equal(session?.via, 'passkey');
+    assert.equal(session?.deviceId, 'web');
+    assert.ok(await one("SELECT 1 FROM audit_log WHERE user_id=$1 AND event='login.ok' AND detail->>'via'='passkey'", [me.id]));
+    assert.ok(Date.parse((await list(me))[0].lastUsedAt));
+    const codeVerifier = random();
+    const approved = await app.inject({
+      method: 'POST', url: '/auth/mobile/authorize', cookies: browser,
+      headers: { authorization: 'Bearer ' + success.json().accessToken },
+      payload: { state: random(), codeChallenge: digest(codeVerifier).toString('base64url') },
+    });
+    const { code } = ok(approved);
+    const exchange = (v: string) => app.inject({ method: 'POST', url: '/auth/mobile/exchange', payload: { code, codeVerifier: v } });
+    refused(await exchange(random()), 'invalid_grant');
+    const phone = await exchange(codeVerifier);
+    assert.equal(phone.statusCode, 204, phone.body);
+    const mobile = await validateRefreshToken(cookies(phone).yomi_rt);
+    assert.equal(mobile?.via, 'mobile');
+    assert.equal(mobile?.userId, me.id);
+    refused(await exchange(codeVerifier), 'invalid_grant');
+  });
+
+  await t.test('password and passkey share one-time codes and pending sign-in is spent once', async () => {
+    const me = await account(), key = await enroll(me);
+    const [recovery, spare] = await enable2fa(me.id);
+    const first = await login(key);
+    refused(first, 'totp_required');
+    assert.ok(first.cookies.some(c => c.value && c.httpOnly && c.secure));
+    assert.equal(await one("SELECT 1 FROM refresh_tokens WHERE user_id=$1 AND via='passkey'", [me.id]), null);
+    const finish = (r: Response, code: string) => post('login/code', { code }, { cookies: cookies(r) });
+    const code = totp();
+    refused(await post('login/code', { code }), 'invalid_credentials');
+    refused(await finish(first, 'invalid'), 'totp_invalid');
+    assert.equal(ok(await finish(first, code)).user.id, me.id);
+    refused(await finish(first, recovery), 'invalid_credentials');
+    const again = await login(key);
+    refused(again, 'totp_required');
+    refused(await finish(again, code), 'totp_invalid');
+    // Even two distinct recovery codes racing each other must yield only one session.
+    const results = await Promise.all([finish(again, recovery), finish(again, spare)]);
+    assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 401]);
+    const used = results[0].statusCode === 200 ? recovery : spare;
+    const fallback = await app.inject({ method: 'POST', url: '/auth/login', payload: { username: me.username, password, code: used } });
+    refused(fallback, 'totp_invalid');
+    const expired = await login(key);
+    refused(expired, 'totp_required');
+    await q("UPDATE passkey_challenges SET expires_at=now() WHERE user_id=$1 AND purpose='code'", [me.id]);
+    refused(await finish(expired, totp()), 'invalid_credentials');
+  });
+
+  await t.test('failed codes count toward the same account lock even when the password is correct', async () => {
+    const me = await account(), key = await enroll(me);
+    await enable2fa(me.id);
+    const pending = await login(key);
+    refused(pending, 'totp_required');
+    for (let i = 0; i < 4; i++) {
+      refused(await post('register/options', { password, code: 'invalid' }, me), 'totp_invalid');
+    }
+    refused(await post('login/code', { code: 'invalid' }, { cookies: cookies(pending) }), 'locked');
+    refused(await login(key), 'locked');
+    refused(await post('register/options', { password, code: totp() }, me), 'locked');
+  });
+
+  await t.test('eligibility is checked again on sign-in and before completing the second step', async () => {
+    for (const change of ['disabled=true', 'password_login=false', "locked_until=now() + interval '1 minute'"]) {
+      const me = await account(), key = await enroll(me);
+      const [code] = await enable2fa(me.id);
+      const pending = await login(key);
+      refused(pending, 'totp_required');
+      await q('UPDATE users SET ' + change + ' WHERE id=$1', [me.id]);
+      const reason = change.startsWith('locked_until') ? 'locked' : 'invalid_credentials';
+      refused(await post('login/code', { code }, { cookies: cookies(pending) }), reason);
+      refused(await login(key), reason);
+      refused(await post('register/options', { password, code }, me));
+    }
+  });
+
+  await t.test('changing your own password keeps existing passkeys but cancels incomplete enrollment', async () => {
+    const me = await account(), key = await enroll(me);
+    const next = await registration(me);
+    ok(await app.inject({ method: 'POST', url: '/auth/password', payload: { current: password, next: password + '-new' },
+      headers: { authorization: 'Bearer ' + me.bearer }, cookies: me.cookies }));
+    refused(await post('register/verify', { name: 'Stale', response: next.key.register(next.options.challenge) }, next.session));
+    ok(await login(key));
+  });
+
+  await t.test('administrative password recovery invalidates old keys and incomplete registration', async () => {
+    const admin = await account('admin');
+    for (const path of ['admin/users', 'profiles', 'removePassword']) {
+      const me = await account(), key = await enroll(me);
+      const next = await registration(me);
+      if (path === 'profiles') await q('UPDATE users SET managed_by=$2 WHERE id=$1', [me.id, admin.id]);
+      const remove = path === 'removePassword';
+      const url = '/api/' + (remove ? 'admin/users' : path) + '/' + me.id;
+      const payload = remove ? { localOpen: true, removePassword: true } : { password: password + '-new' };
+      ok(await app.inject({ method: 'PATCH', url, payload,
+        headers: { authorization: 'Bearer ' + admin.bearer }, cookies: admin.cookies }));
+      refused(await post('register/verify', { name: 'Stale', response: next.key.register(next.options.challenge) }, next.session));
+      refused(await login(key), 'invalid_credentials');
+      assert.equal(await one('SELECT 1 FROM passkeys WHERE user_id=$1', [me.id]), null);
+    }
+  });
+});

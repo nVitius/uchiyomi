@@ -2,7 +2,7 @@
   "_meta": {
     "language": "zh",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4968
+    "strings": 4977
   },
   "AniList manga URL or ID": "AniList 漫画网址或 ID",
   "Could not load the AniList link.": "无法加载 AniList 链接。",
@@ -4900,7 +4900,16 @@
   "Open sign-in again from the Uchiyomi app.": "请从 Uchiyomi 应用重新发起登录。",
   "Connect to the server to sign in.": "请连接到服务器以登录。",
   "Sign in again": "重新登录",
-  "Sign in with your password or sign-in provider to continue.": "请使用密码或身份提供商登录以继续。",
+  "Sign in again to confirm your identity.": "请重新登录以确认你的身份。",
+  "Sign in with a passkey": "使用通行密钥登录",
+  "Passkeys": "通行密钥",
+  "Use a passkey to sign in without typing your password. You can still use your password.": "使用通行密钥登录时无需输入密码。你仍然可以选择使用密码登录。",
+  "Passkey name": "通行密钥名称",
+  "Create a passkey": "创建通行密钥",
+  "Passkey added": "已添加通行密钥",
+  "Passkey removed": "已移除通行密钥",
+  "That passkey is already registered.": "此通行密钥已注册。",
+  "Created {when}": "创建于 {when}",
   "Hide all": "全部隐藏",
   "Hide every language?": "隐藏所有语言？",
   "Every language is switched off and new extensions leave it off. Then switch on the languages you read. Series stay readable, but stop updating until their language is shown again.": "所有语言都会关闭，新扩展也保持关闭。然后打开你阅读的语言。系列仍可阅读，但在重新显示其语言之前不会更新。",

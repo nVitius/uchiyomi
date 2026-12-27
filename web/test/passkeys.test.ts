@@ -1,0 +1,49 @@
+// Verify the browser gate and cancellation through the actual SimpleWebAuthn client.
+// The full enrollment, AutoFill and sign-in flow runs against a virtual authenticator in test/e2e.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { passkeyCancelled, passkeysAvailable, requestPasskey } from '../lib/passkeys';
+
+const passkeyOrigin = 'https://reader.example.test:8443';
+const page = { isSecureContext: true, location: new URL(passkeyOrigin) };
+const browser = globalThis as any;
+browser.window = page;
+browser.PublicKeyCredential = class {};
+const credentials = { get() {}, create() {} };
+Object.defineProperty(navigator, 'credentials', { configurable: true, value: credentials });
+
+test('only a capable browser at the configured HTTPS origin sees passkeys', () => {
+  const config = { passkeyOrigin };
+  assert.equal(passkeysAvailable(config), true);
+  assert.equal(passkeysAvailable({}), false);
+  assert.equal(passkeysAvailable({ passkeyOrigin: 'https://reader.example.test' }), false);
+  assert.equal(passkeysAvailable({ ...config, desktop: true }), false);
+  assert.equal(passkeysAvailable({ ...config, mode: 'oidc-only', rescue: true }), false);
+  browser.window = { ...page, uchiyomiNative: { platform: 'ios', protocolVersion: 2 } };
+  assert.equal(passkeysAvailable(config), false);
+  browser.window = { ...page, isSecureContext: false };
+  assert.equal(passkeysAvailable(config), false);
+  browser.window = { ...page, location: new URL('http://localhost') };
+  assert.equal(passkeysAvailable({ passkeyOrigin: 'http://localhost' }), false);
+  browser.window = page;
+  const key = browser.PublicKeyCredential;
+  delete browser.PublicKeyCredential;
+  assert.equal(passkeysAvailable(config), false);
+  browser.PublicKeyCredential = key;
+});
+
+test('unsupported or cancelled AutoFill issues no request, and cancelling a browser prompt is benign', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ challenge: 'dGVzdA' }));
+  const controller = new AbortController();
+  assert.equal(await requestPasskey(controller.signal, true), null);
+  browser.PublicKeyCredential.isConditionalMediationAvailable = async () => true;
+  const pending = requestPasskey(controller.signal, true);
+  controller.abort();
+  assert.equal(await pending, null);
+  assert.equal(fetch.mock.callCount(), 0);
+
+  const get = t.mock.method(credentials, 'get', async () => { throw new DOMException('Cancelled', 'NotAllowedError'); });
+  await assert.rejects(requestPasskey(new AbortController().signal, false), passkeyCancelled);
+  assert.equal(get.mock.callCount(), 1);
+  assert.equal(passkeyCancelled(new DOMException('Already registered', 'InvalidStateError')), false);
+});

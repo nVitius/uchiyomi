@@ -1161,6 +1161,10 @@ database outage, and at `/healthz` if you want it to take the app out of rotatio
 GET    /api/setup/status          POST   /api/setup
 GET    /auth/config               POST   /auth/login
 POST   /auth/mobile/authorize     POST   /auth/mobile/exchange
+GET    /auth/passkeys                     POST   /auth/passkeys/remove
+POST   /auth/passkeys/register/options    POST   /auth/passkeys/register/verify
+POST   /auth/passkeys/login/options       POST   /auth/passkeys/login/verify
+POST   /auth/passkeys/login/code
 POST   /auth/register             POST   /auth/refresh
 POST   /auth/logout               POST   /auth/logout-all
 GET    /auth/me                   POST   /auth/password
@@ -1174,6 +1178,25 @@ GET    /auth/ring                 POST   /auth/resume
 GET    /auth/pick                 POST   /auth/profile-login
 POST   /auth/leave
 ```
+
+**Passkeys.** When `GET /auth/config` returns `passkeyOrigin`, offer WebAuthn only in a supported browser
+at that exact HTTPS origin. The server checks the Origin header on every passkey POST. Each options
+response includes a five-minute challenge bound to a Secure, HttpOnly cookie. Keep cookies across requests.
+These routes are absent on Desktop, in SSO-only mode (including rescue) and without a suitable HTTPS origin.
+
+- For username-free sign-in, POST `{}` to `/auth/passkeys/login/options`. Use the returned request options
+  with SimpleWebAuthn and send `{response}` to `/auth/passkeys/login/verify`. A successful sign-in returns the
+  same body and cookies as password sign-in. A **401** `totp_required` sets a three-minute pending cookie.
+  Send `{code}` to `/auth/passkeys/login/code` with an authenticator or recovery code. Retry `totp_invalid`
+  within the original window. Start over on `invalid_credentials`. Both steps accept `deviceId`, `deviceName`
+  and `remember` on the request that completes sign-in.
+- Management requires a password-enabled account, browser access JWT and matching live browser session.
+  GET `/auth/passkeys` lists each key's removal ID, name, creation and last use. POST `{password, code?}`
+  to `/auth/passkeys/register/options`, create a discoverable credential with the returned options and send
+  `{name, response}` to `/auth/passkeys/register/verify`. POST `{id, password, code?}` to `/auth/passkeys/remove`
+  to revoke one. The code is required when two-factor authentication is on.
+- Each POST allows ten attempts per address in five minutes, except login options (60 for AutoFill).
+  Both registration and authentication require user verification. Passkey sessions can approve a mobile sign-in.
 
 When `GET /auth/config` advertises `mobileSignIn: true`, the iOS app can open the server's
 `/mobile-sign-in/` page. After the user confirms the account, the page posts its state and S256

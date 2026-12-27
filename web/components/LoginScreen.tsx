@@ -1,8 +1,11 @@
 'use client';
 import { Avatar } from './Avatar';
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { useAuth } from '@/lib/auth';
+import { useAuth, type PasskeyLogin } from '@/lib/auth';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/browser';
+import { passkeyCancelled, passkeysAvailable, requestPasskey } from '@/lib/passkeys';
+import { IcKey } from './icons';
 import { api, ApiError } from '@/lib/api';
 import { noteServerDesktop } from '@/lib/desktop';
 import { providerOnly, type AuthConfig } from '@/lib/authConfig';
@@ -38,7 +41,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   cancelHref?: string;
   credentialsOnly?: boolean;
 } = {}) {
-  const { login, firstRunSetup, register, signedOutWhy, resumeProfile, pickProfile } = useAuth();
+  const { login, loginWithPasskey, firstRunSetup, register, signedOutWhy, resumeProfile, pickProfile } = useAuth();
   const [nativeServers, setNativeServers] = useState(false);
   useEffect(() => { setNativeServers(hasNativeAppActions()); acknowledgeNativeAppControls(); }, []);
   // `desktop`: this port is Uchiyomi Desktop's, reached from a browser tab -- see the effect below. `register` (v0.61.0):
@@ -48,7 +51,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   const [username, setUsername] = useState('');
   const [pw, setPw] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [needTotp, setNeedTotp] = useState(false);
+  const [needTotp, setNeedTotp] = useState<'password' | 'passkey' | null>(null);
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   // Remember on this device, and who it remembers (bff lib/deviceRing.ts): a tap each, no password.
@@ -117,6 +120,56 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
     }
   }, [credentialsOnly]);
 
+  const showPasskey = mode === 'login' && !needTotp && passkeysAvailable(config);
+  const prompt = useRef<AbortController | null>(null);
+  const finishPasskey = async (credential: PasskeyLogin) => {
+    setBusy(true);
+    setErrMsg('');
+    const r = await loginWithPasskey(credential, remember);
+    if (r.totp) {
+      setPw('');
+      setNeedTotp('passkey');
+    } else if (!r.ok) {
+      if (r.restart) setNeedTotp(null);
+      setErrMsg(r.error || tr('Login failed — please try again.'));
+    }
+    setBusy(false);
+  };
+
+  // AutoFill may finish long after the form opened. Read the current Remember choice
+  // without starting a new browser request every time the checkbox changes.
+  const onAutofill = useEffectEvent((response: AuthenticationResponseJSON) => {
+    if (showPasskey && !busy) void finishPasskey({ response });
+  });
+  useEffect(() => {
+    // One prompt per visit. Repeating on every failed attempt could select a removed key again.
+    if (!showPasskey) return;
+    const controller = new AbortController();
+    prompt.current = controller;
+    void requestPasskey(controller.signal, true).then((response) => {
+      if (!controller.signal.aborted && response) onAutofill(response);
+    }).catch(() => {}); // AutoFill is optional. Its absence must never interrupt password sign-in.
+    return () => controller.abort();
+  }, [showPasskey]);
+  useEffect(() => () => prompt.current?.abort(), []);
+
+  const choosePasskey = async () => {
+    if (busy) return;
+    prompt.current?.abort();
+    const controller = new AbortController();
+    prompt.current = controller;
+    setBusy(true);
+    setErrMsg('');
+    try {
+      const response = await requestPasskey(controller.signal, false);
+      if (response && !controller.signal.aborted) await finishPasskey({ response });
+    } catch (error) {
+      if (!controller.signal.aborted && !passkeyCancelled(error)) setErrMsg(error instanceof ApiError && error.status === 429
+        ? tr('Too many attempts. Wait a few minutes and try again.')
+        : tr('That sign-in could not be verified. Please try again.'));
+    } finally { setBusy(false); }
+  };
+
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy) return;
@@ -128,13 +181,19 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
     const name = needTotp ? username : String(fields.get('username') ?? '').trim();
     const password = needTotp ? pw : String(fields.get('password') ?? '');
     const code = needTotp ? String(fields.get('code') ?? '').trim() : undefined;
-    if (!password || (needTotp && !code)) return;
+    if (needTotp && !code) return;
+    if (needTotp === 'passkey' && code) {
+      form.reset();
+      return finishPasskey({ code });
+    }
+    if (!password) return;
+    prompt.current?.abort();
     setBusy(true);
     setErrMsg('');
     const r = await login(name || 'admin', password, code, remember);
     if (!r.ok) {
       setUsername(name);
-      if (r.totp) { setPw(password); setNeedTotp(true); }
+      if (r.totp) { setPw(password); setNeedTotp('password'); }
       else {
         setErrMsg(r.error || tr('Login failed — please try again.'));
         const field = form.elements.namedItem(needTotp ? 'code' : 'password');
@@ -148,6 +207,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   /** Take up an account this device remembers; a refusal says why, and the list is asked again (an entry may be gone). */
   const resume = async (id: string, how: 'ring' | 'pick' = 'ring') => {
     if (busy) return;
+    prompt.current?.abort();
     setBusy(true);
     setErrMsg('');
     const r = how === 'ring' ? await resumeProfile(id) : await pickProfile(id);
@@ -176,7 +236,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   };
 
   // Between signing in and signing up: the password fields start empty and an old refusal goes, the name stays.
-  const toMode = (next: 'login' | 'register') => { setMode(next); setErrMsg(''); setPw(''); setConfirm(''); };
+  const toMode = (next: 'login' | 'register') => { if (busy) return; setMode(next); setErrMsg(''); setPw(''); setConfirm(''); };
 
   const submitRegister = async (e: FormEvent) => {
     e.preventDefault();
@@ -321,7 +381,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
               <>
                 <label htmlFor="login-username" className={labelCls}>{tr('Username')}</label>
                 <input
-                  id="login-username" name="username" type="text" autoComplete="username" autoCapitalize="none" autoCorrect="off" autoFocus
+                  id="login-username" name="username" type="text" autoComplete={showPasskey ? 'username webauthn' : 'username'} autoCapitalize="none" autoCorrect="off" autoFocus
                   defaultValue={username} onChange={(e) => setUsername(e.target.value)} placeholder={tr('admin')}
                   className={`mb-4 ${inputCls}`}
                 />
@@ -340,19 +400,25 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
               <>
                 <label htmlFor="login-code" className={labelCls}>{tr('Authentication code')}</label>
                 <input
-                  key="code" id="login-code" name="code" type="text" inputMode="numeric" autoComplete="one-time-code" autoFocus required
+                  key="code" id="login-code" name="code" type="text" autoCapitalize="none" autoCorrect="off" autoComplete="one-time-code" maxLength={32} autoFocus required
                   placeholder="123456"
                   className={`text-center text-2xl tracking-[0.3em] ${inputCls}`}
                 />
                 <p className="mt-2 text-xs text-fog-500">{tr('Enter the 6-digit code from your authenticator app, or a recovery code.')}</p>
               </>
             )}
-            {errMsg && <p className="mt-2 text-sm text-red-400">{errMsg}</p>}
+            {errMsg && <p role="alert" className="mt-2 text-sm text-red-400">{errMsg}</p>}
             <button type="submit" disabled={busy} className="btn-accent mt-4 w-full disabled:opacity-50">
               {busy ? (needTotp ? tr('Verifying…') : tr('Opening…')) : needTotp ? tr('Verify') : tr('Open Uchiyomi')}
             </button>
+            {showPasskey && (
+              <button type="button" data-passkey-login disabled={busy} onClick={choosePasskey}
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-ink-700 bg-ink-850/60 py-2.5 text-sm text-fog-100 transition hover:border-accent hover:text-white disabled:opacity-50">
+                <IcKey width={18} height={18} aria-hidden />{tr('Sign in with a passkey')}
+              </button>
+            )}
             {needTotp && (
-              <button type="button" onClick={() => { setNeedTotp(false); setErrMsg(''); }} className="mt-3 w-full text-center text-xs text-fog-500 hover:text-fog-300">‹ {tr('Back')}</button>
+              <button type="button" disabled={busy} onClick={() => { setNeedTotp(null); setErrMsg(''); }} className="mt-3 w-full text-center text-xs text-fog-500 hover:text-fog-300">‹ {tr('Back')}</button>
             )}
             {sso.enabled && !needTotp && (
               <>

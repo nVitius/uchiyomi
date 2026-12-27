@@ -1,0 +1,232 @@
+// E2E_WALK_SCRIPT=test/e2e/passkeysWalk.mjs bash web/test/e2e/up.sh
+// Or run once with BASE=http://127.0.0.1:PORT against a disposable AIO server with
+// PUBLIC_ORIGIN=https://localhost:(PORT+1) and E2E_USER/E2E_PASS naming its test admin.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, createHmac, randomBytes, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import puppeteer from 'puppeteer';
+import { openControlledReader, submitPasswordForm } from './browserSignIn.mjs';
+import { fixtureLogin } from './loginCooldown.mjs';
+
+const base = process.env.BASE;
+assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/, 'disposable loopback server required');
+const port = Number(new URL(base).port) + 1;
+const origin = `https://localhost:${port}`;
+assert.equal((await (await fetch(base + '/auth/config')).json()).passkeyOrigin, origin, 'check PUBLIC_ORIGIN');
+
+// Trust this certificate only in our temporary Chromium profile. Never install a CA or disable TLS verification globally.
+function loopbackCertificate() {
+  const dir = mkdtempSync(join(tmpdir(), 'uchiyomi-e2e-'));
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-subj', '/CN=localhost', '-keyout', 'key.pem', '-out', 'cert.pem'], { cwd: dir, stdio: 'pipe' });
+    return { key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(join(dir, 'cert.pem')) };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const tls = loopbackCertificate();
+const pin = createHash('sha256').update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+const proxy = createServer(tls, (req, res) => {
+  const upstream = request(base, {
+    path: req.url, method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https' },
+  }, (reply) => { res.writeHead(reply.statusCode, reply.headers); reply.pipe(res); });
+  upstream.on('error', () => res.destroy());
+  req.pipe(upstream);
+});
+
+// Seed a second factor exactly once. Use different, real recovery codes for management and sign-in.
+function totp(secret) {
+  const bits = [...secret].map(c => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const h = createHmac('sha1', key).update(step).digest();
+  return String((h.readUInt32BE(h.at(-1) & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+async function fixture(path, token, body) {
+  const result = await fetch(base + path, { method: 'POST', headers: {
+    authorization: `Bearer ${token}`, 'content-type': 'application/json',
+  }, body: JSON.stringify(body) });
+  assert.equal(result.status, 200, path);
+  return result.json();
+}
+
+const password = randomBytes(24).toString('base64url');
+const admin = await (await fixtureLogin(base, { username: process.env.E2E_USER, password: process.env.E2E_PASS })).json();
+const accounts = [];
+let browser;
+try {
+  proxy.listen(port, '127.0.0.1');
+  await once(proxy, 'listening');
+  for (const prefix of ['one', 'two']) {
+    const username = prefix + randomBytes(5).toString('hex');
+    accounts.push(await fixture('/api/admin/users', admin.accessToken, { username, password }));
+  }
+  const [one, two] = accounts;
+  browser = await puppeteer.launch({ args: [`--ignore-certificate-errors-spki-list=${pin}`] });
+  const page = await browser.newPage();
+  const failures = [];
+  page.on('pageerror', err => failures.push(err.message));
+  page.on('response', res => { if (res.status() >= 500) failures.push(new URL(res.url()).pathname); });
+  await page.setViewport({ width: 1280, height: 900 });
+  const cdp = await page.createCDPSession();
+  await cdp.send('WebAuthn.enable');
+  const device = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
+  } });
+  const response = path => page.waitForResponse(r =>
+    new URL(r.url()).pathname === path && r.request().method() === 'POST');
+  const click = async (selector, path, status = 200) => {
+    const [result] = await Promise.all([response(path), page.click(selector)]);
+    assert.equal(result.status(), status, path);
+    if (path !== '/auth/logout') return result.json();
+  };
+  const button = '[data-passkey-login]';
+  const form = '#passkeys form';
+  const verify = '/auth/passkeys/login/verify';
+  const account = async user => {
+    await page.waitForSelector('#passkeys');
+    assert.ok((await page.$eval('#signed-in', el => el.textContent)).includes('@' + user.username));
+  };
+  const enroll = async (name, code) => {
+    await page.click('#passkeys button[aria-expanded=false]');
+    await page.waitForSelector(form);
+    await page.type(form + ' [name=name]', name);
+    await page.type(form + ' [name=password]', password);
+    if (code) await page.type(form + ' [name=code]', code);
+    await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
+    await page.waitForFunction(name => document.querySelector('#passkeys').textContent.includes(name), {}, name);
+    const { credentials } = await cdp.send('WebAuthn.getCredentials', device);
+    assert.equal(credentials.length, 1);
+    assert.equal(credentials[0].isResidentCredential, true);
+    assert.equal(credentials[0].rpId, 'localhost');
+    return credentials[0];
+  };
+  const signOut = async () => {
+    await click('#sign-out button', '/auth/logout');
+    await page.waitForSelector(button);
+    assert.equal(await page.$eval('#login-username', input => input.value), '');
+    assert.equal(await page.$eval('#login-password', input => input.value), '');
+  };
+
+  await openControlledReader(page, base);
+  await page.waitForSelector('#login-username');
+  assert.equal(await page.$(button), null, 'alternate address only offers password sign-in');
+  await openControlledReader(page, origin + '/profile/?tab=account');
+  await page.waitForSelector(button);
+  assert.equal((await submitPasswordForm(page, one.username, password)).status(), 200);
+  await account(one);
+  const primary = await enroll('First key');
+  // With only one resident key, Chromium's virtual authenticator accepts a conditional request automatically.
+  const autofill = response(verify);
+  await click('#sign-out button', '/auth/logout');
+  assert.equal((await (await autofill).json()).user.id, one.id);
+  await account(one);
+  // Exercise browsers without conditional UI too, so the button can be tested without racing AutoFill.
+  // Both navigator.credentials methods and all authenticator responses remain real.
+  await page.evaluateOnNewDocument(() => { PublicKeyCredential.isConditionalMediationAvailable = async () => false; });
+  await signOut();
+  assert.equal((await click(button, verify)).user.id, one.id);
+  await account(one);
+  assert.match(await page.$eval('#passkeys', el => el.textContent), /last used/);
+  console.log('✓ discoverable credential, username-free AutoFill and explicit passkey sign-in');
+
+  await cdp.send('WebAuthn.clearCredentials', device); // a different authenticator for the same reader
+  const spare = await enroll('Spare key');
+  assert.equal(spare.userHandle, primary.userHandle);
+  await signOut();
+  await page.type('#login-username', one.username);
+  await cdp.send('WebAuthn.setUserVerified', { ...device, isUserVerified: false }); // browser returns NotAllowedError
+  await click(button, '/auth/passkeys/login/options');
+  await page.waitForSelector(button + ':enabled');
+  assert.equal(await page.$('form [role=alert]'), null);
+  assert.equal(await page.$eval('#login-username', input => input.value), one.username);
+  await page.type('#login-password', password);
+  assert.equal((await click('form button[type=submit]', '/auth/login')).user.id, one.id);
+  await account(one);
+  console.log('✓ cancellation preserves the typed username and password fallback works');
+
+  await page.click('#passkeys button[aria-label="Remove “Spare key”?"]');
+  await page.waitForSelector(form);
+  await page.type(form + ' [name=password]', password);
+  await click(form + ' button[type=submit]', '/auth/passkeys/remove');
+  await page.waitForFunction(() => !document.querySelector('#passkeys').textContent.includes('Spare key'));
+  assert.ok((await page.$eval('#passkeys', el => el.textContent)).includes('First key'));
+  await signOut();
+  await cdp.send('WebAuthn.setUserVerified', { ...device, isUserVerified: true });
+  assert.equal((await click(button, verify, 401)).error, 'invalid_credentials');
+  await page.waitForSelector('form [role=alert]');
+  assert.equal(await page.evaluate(async () => (await fetch('/auth/refresh', { method: 'POST' })).status), 401);
+  console.log('✓ two keys, removal and refusal of a still-local revoked credential');
+
+  await cdp.send('WebAuthn.clearCredentials', device);
+  const second = await (await submitPasswordForm(page, two.username, password)).json();
+  await account(two);
+  const { secret } = await fixture('/auth/totp/setup', second.accessToken, {});
+  const { recoveryCodes } = await fixture('/auth/totp/enable', second.accessToken, { password, code: totp(secret) });
+  await page.reload();
+  await account(two);
+  const other = await enroll('Other reader', recoveryCodes[0]);
+  assert.notEqual(other.userHandle, primary.userHandle);
+  await signOut();
+  console.log('✓ separate accounts and enrollment with two-factor authentication');
+
+  const state = randomBytes(24).toString('base64url');
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(codeVerifier).digest('base64url');
+  let approvals = 0;
+  page.on('request', r => { if (new URL(r.url()).pathname === '/auth/mobile/authorize') approvals++; });
+  await page.setViewport({ width: 390, height: 844 });
+  await page.goto(`${origin}/mobile-sign-in/?state=${state}&code_challenge=${challenge}`);
+  await page.waitForSelector(button);
+  await page.click('[data-remember]');
+  assert.equal((await click(button, verify, 401)).error, 'totp_required');
+  await page.waitForSelector('#login-code');
+  const remembered = async () => (await page.browserContext().cookies()).some(c => c.name === 'yomi_dev');
+  assert.equal(await remembered(), false);
+  assert.equal(await page.evaluate(async () => (await fetch('/auth/refresh', { method: 'POST' })).status), 401);
+  await page.type('#login-code', recoveryCodes[0]); // enrollment already spent this code
+  assert.equal((await click('form button[type=submit]', '/auth/passkeys/login/code', 401)).error, 'totp_invalid');
+  await page.waitForSelector('form [role=alert]');
+  await page.type('#login-code', recoveryCodes[1]);
+  assert.equal((await click('form button[type=submit]', '/auth/passkeys/login/code')).user.id, two.id);
+  await page.waitForSelector('main button');
+  assert.equal(await remembered(), true);
+  assert.equal(await page.$eval('main button', el => el.textContent), 'Continue as ' + two.username);
+  assert.equal(approvals, 0);
+  const { code } = await click('main button', '/auth/mobile/authorize');
+  const callback = new URL(await (await page.waitForSelector('a[href*="code="]')).evaluate(el => el.href));
+  assert.equal(callback.protocol, 'com.uchiyomi.reader:');
+  assert.equal(callback.searchParams.get('iss'), origin);
+  assert.equal(callback.searchParams.get('state'), state);
+  assert.equal(callback.searchParams.get('code'), code);
+
+  // Separate cookie jar for the app. Browser sign-out must leave the redeemed session usable.
+  const app = await (await browser.createBrowserContext()).newPage();
+  await app.goto(origin + '/auth/config');
+  const exchange = verifier => app.evaluate(async (code, codeVerifier) => (await fetch('/auth/mobile/exchange', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, codeVerifier }),
+  })).status, code, verifier);
+  assert.equal(await exchange('A'.repeat(43)), 400);
+  assert.equal(await exchange(codeVerifier), 204);
+  assert.equal(await exchange(codeVerifier), 400);
+  assert.equal(await page.evaluate(async () => (await fetch('/auth/logout', { method: 'POST' })).status), 200);
+  assert.equal(await app.evaluate(async () => (await (await fetch('/auth/refresh', { method: 'POST' })).json()).user.id), two.id);
+  assert.deepEqual(failures, [], 'no browser exceptions or server errors');
+  console.log('✓ mobile second factor, explicit approval, callback, one-time exchange and independent refresh');
+} finally {
+  await browser?.close();
+  proxy.close();
+  proxy.closeAllConnections();
+  for (const user of accounts) {
+    const result = await fetch(base + '/api/admin/users/' + user.id, { method: 'DELETE',
+      headers: { authorization: `Bearer ${admin.accessToken}` } });
+    assert.ok(result.ok, 'remove fixture account');
+  }
+}
