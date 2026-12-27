@@ -13,7 +13,7 @@ import { setAdultShown } from './adult';
 import { isDesktop, serverReachableHint, untilReachable } from './desktop';
 import { t as tr } from './i18n';
 import type { AvatarFrame } from './badges';
-import type { AuthenticationResponseJSON } from '@simplewebauthn/browser';
+import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
 
 /** `frame` since v0.89.0 (#267): the frame one of the account's badges unlocked (lib/badges.ts). */
 export interface Avatar { emoji?: string; color?: string; frame?: AvatarFrame }
@@ -50,6 +50,11 @@ type Status = 'loading' | 'authed' | 'offline' | 'anon';
 
 type SignInResult = { ok: boolean; totp?: boolean; restart?: boolean; error?: string };
 export type PasskeyLogin = { response: AuthenticationResponseJSON } | { code: string };
+export type SignupPasskeyOffer = {
+  owner: string;
+  options: PublicKeyCredentialCreationOptionsJSON;
+  expiresAt: number;
+};
 
 interface AuthCtx {
   status: Status;
@@ -60,7 +65,8 @@ interface AuthCtx {
   loginWithPasskey: (credential: PasskeyLogin, remember?: boolean) => Promise<SignInResult>;
   firstRunSetup: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   /** Sign up while Open registration is on (v0.61.0). `closed`: it was switched off meanwhile. */
-  register: (username: string, password: string) => Promise<{ ok: boolean; closed?: boolean; error?: string }>;
+  register: (username: string, password: string, offerPasskey?: boolean) => Promise<{ ok: boolean; closed?: boolean; error?: string }>;
+  signupPasskey: (SignupPasskeyOffer & { dismiss: () => void }) | null;
   logout: () => Promise<void>;
   setSettings: (partial: Record<string, any>) => void;
   setAvatar: (avatar: Avatar) => void;
@@ -158,6 +164,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const timer = useRef<any>(null);
   const [signedOutWhy, setSignedOutWhy] = useState<string | null>(null);
+  // A one-time offer for this tab. Never persist it in the offline identity or carry it across sign-ins.
+  const [offer, setOffer] = useState<SignupPasskeyOffer | null>(null);
   // Who this tab shows, compared at every refresh: the refresh cookie is the browser's, and another tab may have switched
   // it to another profile (switchProfile). Not `user`, which the effect below holds as it was at mount, and not
   // getCurrentUser(), which refreshSession has already set to whoever answered.
@@ -230,6 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * person's identity -- and with it, the key to their downloads.
    */
   const clearLocalSession = async (nextStatus:'anon'|'loading'='anon') => {
+    setOffer(null);
     setAccessToken(null);
     setCurrentUser(null);
     shownUser.current = null;
@@ -262,6 +271,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const beginOwnedAccountChange = () => {
     const release = beginAccountTransition();
+    setOffer(null);
     setAccessToken(null);
     setCurrentUser(null);
     shownUser.current = null;
@@ -438,12 +448,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * limit, whose 429 carries no code of ours. Reintroduce `body.message ||` ahead of the codes: "a sign-up refusal is
    * said by its code first" in web/test/signUp.test.ts fails.
    */
-  const register = async (username: string, password: string): Promise<{ ok: boolean; closed?: boolean; error?: string }> => {
+  const register = async (username: string, password: string, offerPasskey = false): Promise<{ ok: boolean; closed?: boolean; error?: string }> => {
     try {
-      const res = await api<{ accessToken: string; user: User; refreshExpiresAt?: number }>('/auth/register', {
-        json: { username, password, deviceId: deviceId(), deviceName: deviceName() },
+      const started = Date.now();
+      const res = await api<{
+        accessToken: string; user: User; refreshExpiresAt?: number; passkeyOptions?: PublicKeyCredentialCreationOptionsJSON;
+      }>('/auth/register', {
+        json: { username, password, deviceId: deviceId(), deviceName: deviceName(), offerPasskey },
       });
-      await replaceAuthedSession(res);
+      const options = offerPasskey && res.passkeyOptions;
+      const replacingDocument = await replaceAuthedSession(res);
+      if (!replacingDocument && options && options.timeout) {
+        // Count the round trip and leave time to send the signed response before the server deadline.
+        const expiresAt = started + options.timeout - 5_000;
+        if (expiresAt > Date.now()) setOffer({ owner: res.user.id, options, expiresAt });
+      }
       return { ok: true };
     } catch (e: any) {
       let body: any = {};
@@ -570,8 +589,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
+  const signupPasskey = status === 'authed' && offer && offer.owner === user?.id
+    ? { ...offer, dismiss: () => setOffer(null) } : null;
   return (
-    <Ctx.Provider value={{ status, user, isAdmin: user?.role === 'admin', login, firstRunSetup, register, logout, loginWithPasskey, setSettings, setAvatar, setTotpEnabled, switchProfile, resumeProfile, pickProfile, leave, backToOwner, signedOutWhy, desktop: isDesktop(), reconnect }}>
+    <Ctx.Provider value={{ status, user, isAdmin: user?.role === 'admin', login, firstRunSetup, register, logout, loginWithPasskey, signupPasskey, setSettings, setAvatar, setTotpEnabled, switchProfile, resumeProfile, pickProfile, leave, backToOwner, signedOutWhy, desktop: isDesktop(), reconnect }}>
       <Fragment key={user?.id ?? 'anonymous'}>{children}</Fragment>
     </Ctx.Provider>
   );

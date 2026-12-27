@@ -69,10 +69,6 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const signInHost = nativeSignInHost(config?.mobileSignIn);
   const err = !!errMsg;
-  // globals.css kills CSS animation under prefers-reduced-motion, but it cannot reach framer-motion, so
-  // this screen's backdrop ignored the setting until now.
-  const still = useReducedMotion();
-
   // First-run detection: if the server has no users yet, show a create-admin form instead of login.
   useEffect(() => {
     (async () => {
@@ -245,7 +241,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
     if (problem) { setErrMsg(problem); return; }
     setBusy(true);
     setErrMsg('');
-    const r = await register(username.trim(), pw);
+    const r = await register(username.trim(), pw, passkeysAvailable(config));
     if (!r.ok) {
       // Switched off since this screen asked: back to signing in, without the link, saying why.
       if (r.closed) { setCanRegister(false); toMode('login'); }
@@ -258,51 +254,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   const labelCls = 'mb-2 block text-xs font-medium uppercase tracking-wider text-fog-500';
 
   return (
-    <div className="relative flex min-h-screen-d flex-col items-center justify-center overflow-hidden px-6">
-      {/* A wall of cover art, tilted. Built from this app's own key art (scripts/login-wall.py), never from
-          the library: this screen is pre-auth, so anything here is visible to anyone who can reach the
-          server. The scrims below are what carry the form's contrast -- the image itself is deliberately
-          brighter than it looks here, because these layers darken it. */}
-      <div className="absolute inset-0">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <motion.img
-          src={ART.loginWall}
-          // The browser picks by device pixel ratio: a 2K screen at DPR 2 needs 5120 device pixels, and
-          // handing it the 2560 one produced exactly the softness this is here to fix.
-          srcSet={`${ART.loginWall} 2560w, ${ART.loginWall2x} 5120w`}
-          sizes="100vw"
-          alt=""
-          initial={still ? false : { scale: 1.1, opacity: 0 }}
-          animate={still ? { opacity: 1 } : { scale: 1, opacity: 1 }}
-          transition={still ? { duration: 0 } : { duration: 1.8, ease: [0.22, 1, 0.36, 1] }}
-          className="h-full w-full object-cover"
-        />
-        {/* Heavier than the single key art needed: a busy wall takes more separating from the form. */}
-        {/* ⚠️ No a `via` stop at 88% and a `to` stop at 62% here any more, and that is not a simplification: those two
-            classes never rendered. Tailwind v3's opacity scale is multiples of 5, so 88% and 62% matched
-            nothing and were dropped silently -- this scrim has always been the plain black-to-transparent
-            fade it now says it is. Tailwind v4 accepts any integer, so leaving them in would have made a
-            dependency bump quietly restyle the sign-in screen (the art goes muddy; see the comparison in
-            CHANGELOG v0.23.0). Changing this look is a design decision, not a migration. */}
-        <div className="absolute inset-0 bg-linear-to-t from-ink-950 to-transparent" />
-        <div className="absolute inset-0" style={{ background: 'radial-gradient(58% 46% at 50% 42%, rgb(0 0 0 / 0.72), transparent 72%)' }} />
-        <div className="absolute inset-0" style={{ background: 'radial-gradient(60% 50% at 50% 18%, rgb(var(--accent) / 0.18), transparent 70%)' }} />
-      </div>
-      <div className="fx-grain" />
-      <div className="fx-vignette" />
-
-      <motion.div
-        initial={{ opacity: 0, y: 22 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.7, delay: 0.25, ease: [0.22, 1, 0.36, 1] }}
-        className="relative z-10 w-full max-w-sm"
-      >
-        <div className="mb-8 flex flex-col items-center text-center">
-          <Mark size={56} />
-          <Wordmark className="mt-5 text-5xl drop-shadow-[0_2px_20px_rgba(0,0,0,0.6)]" />
-          <p className="mt-2 text-sm text-fog-300">{mode === 'setup' ? tr('Welcome — create your admin account.') : tr('Your library, your way.')}</p>
-        </div>
-
+    <LoginFrame subtitle={mode === 'setup' ? tr('Welcome — create your admin account.') : tr('Your library, your way.')}>
         {mode === 'desktop' && (
           <div className="glass grad-border rounded-3xl p-6 text-center shadow-lift">
             <p className="text-sm text-fog-100">{tr('This library opens in the Uchiyomi app on this computer.')}</p>
@@ -449,6 +401,62 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
           {tr('Manage servers')}
         </button>}
         <p className="mt-6 text-center text-xs text-fog-500">{mode === 'setup' ? tr('First-run setup') : tr('Private library · single sign-in')}</p>
+    </LoginFrame>
+  );
+}
+
+export function LoginFrame({ subtitle, children }: { subtitle: string; children: ReactNode }) {
+  // globals.css kills CSS animation under prefers-reduced-motion, but it cannot reach framer-motion, so
+  // this screen's backdrop ignored the setting until now.
+  const still = useReducedMotion();
+
+  return (
+    <div className="relative flex min-h-screen-d flex-col items-center justify-center overflow-hidden px-6">
+      {/* A wall of cover art, tilted. Built from this app's own key art (scripts/login-wall.py), never from
+          the library: this screen is pre-auth, so anything here is visible to anyone who can reach the
+          server. The scrims below are what carry the form's contrast -- the image itself is deliberately
+          brighter than it looks here, because these layers darken it. */}
+      <div className="absolute inset-0">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <motion.img
+          src={ART.loginWall}
+          // The browser picks by device pixel ratio: a 2K screen at DPR 2 needs 5120 device pixels, and
+          // handing it the 2560 one produced exactly the softness this is here to fix.
+          srcSet={`${ART.loginWall} 2560w, ${ART.loginWall2x} 5120w`}
+          sizes="100vw"
+          alt=""
+          initial={still ? false : { scale: 1.1, opacity: 0 }}
+          animate={still ? { opacity: 1 } : { scale: 1, opacity: 1 }}
+          transition={still ? { duration: 0 } : { duration: 1.8, ease: [0.22, 1, 0.36, 1] }}
+          className="h-full w-full object-cover"
+        />
+        {/* Heavier than the single key art needed: a busy wall takes more separating from the form. */}
+        {/* ⚠️ No a `via` stop at 88% and a `to` stop at 62% here any more, and that is not a simplification: those two
+            classes never rendered. Tailwind v3's opacity scale is multiples of 5, so 88% and 62% matched
+            nothing and were dropped silently -- this scrim has always been the plain black-to-transparent
+            fade it now says it is. Tailwind v4 accepts any integer, so leaving them in would have made a
+            dependency bump quietly restyle the sign-in screen (the art goes muddy; see the comparison in
+            CHANGELOG v0.23.0). Changing this look is a design decision, not a migration. */}
+        <div className="absolute inset-0 bg-linear-to-t from-ink-950 to-transparent" />
+        <div className="absolute inset-0" style={{ background: 'radial-gradient(58% 46% at 50% 42%, rgb(0 0 0 / 0.72), transparent 72%)' }} />
+        <div className="absolute inset-0" style={{ background: 'radial-gradient(60% 50% at 50% 18%, rgb(var(--accent) / 0.18), transparent 70%)' }} />
+      </div>
+      <div className="fx-grain" />
+      <div className="fx-vignette" />
+
+      <motion.div
+        initial={{ opacity: 0, y: 22 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.7, delay: 0.25, ease: [0.22, 1, 0.36, 1] }}
+        className="relative z-10 w-full max-w-sm"
+      >
+        <div className="mb-8 flex flex-col items-center text-center">
+          <Mark size={56} />
+          <Wordmark className="mt-5 text-5xl drop-shadow-[0_2px_20px_rgba(0,0,0,0.6)]" />
+          <p className="mt-2 max-w-full text-sm wrap-anywhere text-fog-300">{subtitle}</p>
+        </div>
+
+        {children}
       </motion.div>
     </div>
   );

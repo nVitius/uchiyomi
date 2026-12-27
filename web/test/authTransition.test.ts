@@ -50,8 +50,11 @@ function provider(options:{flush?:()=>Promise<number>;previous?:typeof A|null;pu
     window:{location:{reload(){reloads++;events.push('reload');}}},fetch:(...args:any[])=>(globalThis.fetch as any)(...args),
     setTimeout:(fn:any,ms:number)=>{const timer=setTimeout(fn,ms);timer.unref();return timer;},clearTimeout,setInterval,clearInterval,console,
   },{filename:'actual-auth-provider.cjs'});
-  const element=module.exports.AuthProvider({children:null});
-  return {auth:element.props.value,events,state,ready,purging,reloads:()=>reloads,releases:()=>releases,
+  const render=()=>{
+    stateIndex=refIndex=0;
+    return module.exports.AuthProvider({children:null}).props.value;
+  };
+  return {auth:render(),render,events,state,ready,purging,reloads:()=>reloads,releases:()=>releases,
     // A real reload destroys the API module. Test teardown releases held leases
     // only to simulate that document destruction between independent fixtures.
     destroyDocument:()=>leases.forEach(release=>release())};
@@ -113,6 +116,41 @@ for(const [method,args] of [
     }finally{harness.destroyDocument();globalThis.fetch=oldFetch;}
   });
 }
+
+test('only a fresh requested sign-up offer survives adoption, and dismissing it leaves the account signed in', async () => {
+  const options = { challenge: 'one-use', timeout: 300_000 };
+  for (const [requested, passkeyOptions, expected] of [
+    [true, options, true],
+    [false, options, false], // Browser support is required even if a server always includes options.
+    [true, undefined, false], // Older server or enrollment unavailable.
+    [true, { ...options, timeout: 1 }, false], // No time left to submit a credential.
+  ] as const) {
+    client.setCurrentUser(null);
+    client.setAccessToken(null);
+    const harness = provider({ previous: null }), oldFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = async (url, opts) => {
+      requests.push(String(url).split('?')[0]);
+      assert.equal(JSON.parse(String(opts?.body)).offerPasskey, requested);
+      return Response.json({ user: B, accessToken: 'credential-b', passkeyOptions });
+    };
+    try {
+      harness.ready.resolve({ active: { postMessage() {} } });
+      assert.equal((await harness.auth.register('b', 'fixture-password', requested)).ok, true);
+      const { signupPasskey } = harness.render();
+      if (expected) {
+        assert.equal(signupPasskey.owner, B.id);
+        assert.deepEqual(signupPasskey.options, options);
+        assert.ok(!JSON.stringify(signupPasskey).includes('fixture-password'));
+        signupPasskey.dismiss();
+      }
+      assert.equal(harness.render().signupPasskey, null);
+      assert.equal(harness.render().status, 'authed');
+      assert.equal(client.getCurrentUser(), B.id);
+      assert.deepEqual(requests, ['/auth/register'], 'no second request with the new password');
+    } finally { harness.destroyDocument(); globalThis.fetch = oldFetch; }
+  }
+});
 
 test('a pending passkey sign-in keeps the page anonymous and sends only the second factor on retry', async () => {
   client.setCurrentUser(null);

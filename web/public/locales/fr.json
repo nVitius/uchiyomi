@@ -2,7 +2,7 @@
   "_meta": {
     "language": "fr",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4977
+    "strings": 4981
   },
   "AniList manga URL or ID": "URL ou identifiant du manga sur AniList",
   "Could not load the AniList link.": "Impossible de charger le lien AniList.",
@@ -4904,6 +4904,10 @@
   "Sign in with a passkey": "Se connecter avec une clé d’accès",
   "Passkeys": "Clés d’accès",
   "Use a passkey to sign in without typing your password. You can still use your password.": "Connectez-vous avec une clé d’accès sans saisir votre mot de passe. Vous pouvez toujours utiliser votre mot de passe.",
+  "Your account is ready": "Votre compte est prêt",
+  "Sign in next time with your face, fingerprint or device PIN. You can still use your password.": "La prochaine fois, connectez-vous avec la reconnaissance faciale, votre empreinte digitale ou le code PIN de votre appareil. Vous pouvez toujours utiliser votre mot de passe.",
+  "You can add a passkey later in Profile → Account.": "Vous pourrez ajouter une clé d’accès plus tard dans Profil → Compte.",
+  "Could not finish passkey setup. Check Profile → Account to see your passkeys.": "Impossible de terminer la configuration de la clé d’accès. Consultez vos clés d’accès dans Profil → Compte.",
   "Passkey name": "Nom de la clé d’accès",
   "Create a passkey": "Créer une clé d’accès",
   "Passkey added": "Clé d’accès ajoutée",

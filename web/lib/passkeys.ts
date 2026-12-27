@@ -33,6 +33,12 @@ export async function createPasskey(expectedOwnerId: string, name: string, proof
   const optionsJSON = await api<PublicKeyCredentialCreationOptionsJSON>('/auth/passkeys/register/options', {
     json: proof, expectedOwnerId, signal,
   });
+  return finishPasskeyRegistration(expectedOwnerId, name, optionsJSON, signal);
+}
+
+export async function finishPasskeyRegistration(
+  expectedOwnerId: string, name: string, optionsJSON: PublicKeyCredentialCreationOptionsJSON, signal: AbortSignal,
+) {
   const response = await startRegistration({ optionsJSON, overrideCreateOptions: (options) => ({ ...options, signal }) });
   await api('/auth/passkeys/register/verify', { json: { response, name }, expectedOwnerId, signal });
 }

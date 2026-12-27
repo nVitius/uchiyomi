@@ -1649,6 +1649,7 @@ paths:
       tags: [auth]
       operationId: finishPasskeyRegistration
       summary: Verify and store a discoverable credential.
+      description: Use the same session and registration cookie that received creation options from /auth/passkeys/register/options or /auth/register.
       security: [{bearer: [], refreshCookie: [], passkeyRegistration: []}]
       requestBody:
         required: true
@@ -1883,10 +1884,17 @@ paths:
                   type: string
                   maxLength: 128
                   description: Since v0.61.0. Shown for this session in GET /auth/sessions.
+                offerPasskey:
+                  type: boolean
+                  default: false
+                  description: Request an optional passkey enrollment challenge from the configured HTTPS origin.
       security: []
       responses:
         "200":
-          description: Signed in as the new account, as from POST /auth/login.
+          description: >-
+            Signed in as the new account, as from POST /auth/login. If requested and available, passkeyOptions
+            contains PublicKeyCredentialCreationOptionsJSON, with a five-minute registration cookie.
+            Finish via POST /auth/passkeys/register/verify or skip enrollment and keep the session.
         "400":
           description: "`bad_request` (a name outside the rules, or a malformed body) or `weak_password`"
         "403":

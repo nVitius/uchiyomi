@@ -141,6 +141,45 @@ async function confirm(req: FastifyRequest, user: Account, data: z.infer<typeof 
   return denied;
 }
 
+function allowedOrigin(req: FastifyRequest, origin: string) {
+  // A same-origin GET often has no Origin. No ceremony or mutation accepts a missing one.
+  const site = req.headers['sec-fetch-site'];
+  return (req.headers.origin === origin || (req.method === 'GET' && req.headers.origin === undefined))
+    && (site === undefined || site === 'same-origin');
+}
+
+async function beginRegistration(query: typeof q, origin: string, user: Account, sessionId: string) {
+  const rpID = new URL(origin).hostname;
+  const excludeCredentials = await query<{ id: string; transports: string[] }>(
+    'SELECT credential_id AS id, transports FROM passkeys WHERE user_id = $1 AND rp_id = $2', [user.id, rpID],
+  );
+  const options = await generateRegistrationOptions({
+    rpName: 'Uchiyomi', rpID, userID: handle(user), userName: user.username || user.display_name,
+    userDisplayName: user.display_name, attestationType: 'none', timeout: CHALLENGE_SECONDS * 1000, excludeCredentials,
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+  });
+  const setCookie = await saveChallenge(query, origin, 'register', { challenge: options.challenge, user, sessionId });
+  return { options, setCookie };
+}
+
+// Called only from the successful account-creation request. The new password is already proven here.
+// A later request with the same refresh cookie must still confirm the password and any second factor.
+export async function signupPasskeyOptions(
+  req: FastifyRequest, reply: FastifyReply, origin: string, refresh: string, passwordHash: string,
+) {
+  if (!allowedOrigin(req, origin)) return;
+  const session = await validateRefreshToken(refresh);
+  if (session?.via !== 'register') return;
+  await q('DELETE FROM passkey_challenges WHERE expires_at <= now()');
+  const result = await tx(async (query) => {
+    const user = await account(query, session.userId, session.sessionId);
+    if (!user || user.password_hash !== passwordHash || user.totp_enabled || lockedRefusal(user)) return;
+    return beginRegistration(query, origin, user, session.sessionId);
+  });
+  result?.setCookie(reply);
+  return result?.options;
+}
+
 interface Options {
   origin: string;
   signedIn: (req: FastifyRequest, reply: FastifyReply, session: StartedSession) => Promise<unknown>;
@@ -155,12 +194,7 @@ export async function registerPasskeys(app: FastifyInstance, { origin, signedIn 
 
   app.addHook('onRequest', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    // A same-origin GET often has no Origin. No ceremony or mutation accepts a missing one.
-    const checkOrigin = req.method !== 'GET' || req.headers.origin !== undefined;
-    const site = req.headers['sec-fetch-site'];
-    if ((checkOrigin && req.headers.origin !== origin) || (site && site !== 'same-origin')) {
-      return reply.code(403).send({ error: 'forbidden' });
-    }
+    if (!allowedOrigin(req, origin)) return reply.code(403).send({ error: 'forbidden' });
   });
 
   app.get('/', { preHandler: guarded }, async (req, reply) => {
@@ -186,18 +220,7 @@ export async function registerPasskeys(app: FastifyInstance, { origin, signedIn 
       if (!user) return ineligible;
       const denied = await confirm(req, user, body.data, query);
       if (denied) return denied;
-      const excludeCredentials = await query<{ id: string; transports: string[] }>(
-        'SELECT credential_id AS id, transports FROM passkeys WHERE user_id = $1 AND rp_id = $2', [user.id, rpID],
-      );
-      const options = await generateRegistrationOptions({
-        rpName: 'Uchiyomi', rpID, userID: handle(user), userName: user.username || user.display_name,
-        userDisplayName: user.display_name, attestationType: 'none', timeout: CHALLENGE_SECONDS * 1000, excludeCredentials,
-        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-      });
-      const setCookie = await saveChallenge(query, origin, 'register', {
-        challenge: options.challenge, user, sessionId: session.sessionId,
-      });
-      return { options, setCookie };
+      return beginRegistration(query, origin, user, session.sessionId);
     });
     if ('status' in result) return refuse(req, reply, result);
     result.setCookie(reply);

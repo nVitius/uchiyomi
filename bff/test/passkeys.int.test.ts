@@ -202,6 +202,60 @@ test('passkeys', { skip: !dsn }, async (t) => {
     }
   });
 
+  await t.test('only an opted-in same-origin sign-up offers one enrollment on the new session', async (t) => {
+    const before = await one('SELECT allow_registration FROM server_settings WHERE id = 1');
+    const setOpen = (open: boolean) => q('UPDATE server_settings SET allow_registration = $1 WHERE id = 1', [open]);
+    t.after(async () => { await setOpen(before.allow_registration); });
+    const cookie = '__Host-uchiyomi-register';
+    const signUp = async (headers: Record<string, string>, offerPasskey?: boolean) => {
+      const r = await app.inject({ method: 'POST', url: '/auth/register', remoteAddress: '192.168.1.' + peer++,
+        headers: { ...headers, 'user-agent': agent }, payload: { username: 'signup-' + random().slice(0, 12), password, offerPasskey } });
+      if (r.statusCode === 200) ids.push(r.json().user.id);
+      return r;
+    };
+    await setOpen(false);
+    const closed = await signUp({ origin }, true);
+    refused(closed, 'registration_disabled');
+    assert.equal(cookies(closed)[cookie], undefined);
+    await setOpen(true);
+    for (const r of [
+      await signUp({ origin }), await signUp({ origin }, false), await signUp({}, true),
+      await signUp({ origin: 'https://' + rpID }, true), await signUp({ origin, 'sec-fetch-site': 'cross-site' }, true),
+      await signUp({ origin, 'sec-fetch-site': 'same-site' }, true),
+    ]) {
+      const { user, passkeyOptions } = ok(r);
+      assert.equal((await validateRefreshToken(cookies(r).yomi_rt))?.userId, user.id);
+      assert.equal(passkeyOptions, undefined);
+      assert.equal(cookies(r)[cookie], undefined);
+      assert.equal(await one('SELECT 1 FROM passkey_challenges WHERE user_id=$1', [user.id]), null);
+    }
+    const r = await signUp({ origin, 'sec-fetch-site': 'same-origin' }, true);
+    const { user, accessToken, passkeyOptions: options } = ok(r);
+    const session = { bearer: accessToken, cookies: cookies(r) };
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.ok(r.cookies.some(c => c.name === cookie && c.secure && c.httpOnly && c.sameSite?.toLowerCase() === 'strict'));
+    assert.equal((await validateRefreshToken(session.cookies.yomi_rt))?.via, 'register');
+    assert.equal(options.rp.id, rpID);
+    assert.equal(options.user.name, user.username);
+    assert.equal(options.authenticatorSelection.residentKey, 'required');
+    assert.equal(options.authenticatorSelection.userVerification, 'required');
+    assert.deepEqual(await list(session), []);
+    const key = credential(options.user.id);
+    const verify = (k: typeof key) => post('register/verify', { name: 'Phone', response: k.register(options.challenge) }, session);
+    ok(await verify(key));
+    assert.equal(ok(await login(key)).user.id, user.id);
+    refused(await verify(credential(options.user.id)), 'invalid_passkey');
+    refused(await post('register/options', { offerPasskey: true }, session), 'bad_request');
+    refused(await post('remove', { id: (await list(session))[0].id, password: 'wrong' }, session), 'wrong_password');
+
+    // Even without Fetch Metadata a matching Origin works, but another session of that user cannot claim the offer.
+    const other = await signUp({ origin }, true);
+    const { passkeyOptions: offer, user: owner, accessToken: bearer } = ok(other);
+    const yomi_rt = await issueRefreshToken(owner.id, { via: 'password' });
+    refused(await post('register/verify', { name: 'Stale', response: credential(offer.user.id).register(offer.challenge) },
+      { bearer, cookies: { ...cookies(other), yomi_rt } }), 'invalid_passkey');
+  });
+
   await t.test('management requires the matching credential session, password and any second factor', async () => {
     const me = await account(), other = await account();
     const api = await issueApiToken(me.id, 'reader', ['write'], null);

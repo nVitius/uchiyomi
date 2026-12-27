@@ -105,6 +105,12 @@ libraries, an age limit, downloads) is the admin's choice, under **Admin → Mem
 switch off there is no such link, and accounts come from the admin (**Admin → Members**). The desktop app never offers
 it.
 
+On a supported browser at the server's configured HTTPS address, **Your account is ready** gives you a
+chance to **Create a passkey**. Keep the suggested name or choose one you'll recognize, then follow your
+device's prompt. You won't need to type your password again for this step. Choose **Not now** to continue
+without a passkey. Your password still works either way, and you can always add a passkey in
+**Profile → Account**. If you started in the iOS app, you'll still confirm **Continue as** before returning to it.
+
 **Profiles without a password.** A household can give the children, or anyone who reads on the family tablet, a
 profile of their own that opens without a password, with its own progress, favourites and history. Tap your profile
 photo, then **Switch profile**: the profiles you manage are a tap away, and **Sign in with another account** takes you

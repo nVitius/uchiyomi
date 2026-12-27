@@ -10,7 +10,8 @@ Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOT
 
 When the app asks you to sign in, check the server address below the Uchiyomi logo. Tap the address to choose another server, or tap **Sign in** to continue. iOS opens the selected HTTPS site in a system sign-in sheet, where Passwords can suggest credentials saved for the site. Complete any two-factor prompt, check the account shown under **Continue as**, and tap to return to the reader. An existing browser session can take you directly to the account confirmation. Cancelling returns you to the app's sign-in screen.
 
-To use a passkey, first open the server's exact HTTPS address in Safari and add one in **Profile → Account → Passkeys**.
+If you create an account in the sign-in sheet, you can choose **Create a passkey** or **Not now** after sign-up.
+To add a passkey later, open the server's exact HTTPS address in Safari and go to **Profile → Account → Passkeys**.
 In the app, tap **Sign in** and choose **Sign in with a passkey** on that same site. The system sheet handles
 the passkey prompt. You still confirm the account before returning to the reader. Manage keys in the browser.
 

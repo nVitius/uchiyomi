@@ -47,7 +47,7 @@ import {
   checkCurrentPassword, checkSecondFactor, deviceFields, lockedRefusal, refuse, SIGN_IN_LIMIT,
   startSession, USER_AUTH_COLS, type FullUser, type Refusal, type StartedSession,
 } from '../lib/signIn';
-import { passkeyOrigin, registerPasskeys } from './passkeys';
+import { passkeyOrigin, registerPasskeys, signupPasskeyOptions } from './passkeys';
 import { verifyLoginPassword } from '../lib/loginPassword';
 import { profileKind, type ProfileRow } from '../lib/profiles';
 import { clientZone } from '../lib/clientAddr';
@@ -669,12 +669,14 @@ export default async function authRoutes(app: FastifyInstance) {
   //    different cases end in one account" in register.int.test.ts sees several; drop the 23505 mapping: "a unique
   //    violation from another writer is a 409, not a 500" sees a 500.
   if (local) app.post('/auth/register', { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const s = await one<{ allow_registration: boolean }>('SELECT allow_registration FROM server_settings WHERE id = 1');
     if (!s?.allow_registration) return reply.code(403).send({ error: 'registration_disabled', message: 'Registration is disabled.' });
     const b = z.object({
       username: z.string().min(2).max(64).regex(/^[a-zA-Z0-9._-]+$/),
       password: z.string(),
       displayName: z.string().max(64).optional(),
+      offerPasskey: z.boolean().optional(),
       deviceId: z.string().max(128).optional(),
       deviceName: z.string().max(128).optional(),
     }).safeParse(req.body);
@@ -710,7 +712,13 @@ export default async function authRoutes(app: FastifyInstance) {
     const refresh = await issueRefreshToken(row.id, { deviceId, deviceName, ip: clientIp(req), userAgent: (req.headers['user-agent'] as string) || null, via: 'register' });
     reply.setCookie(REFRESH_COOKIE, refresh, cookieOptions());
     setImgCookie(app, reply, row.id);
-    return reply.send({ ...signAccess(app, row.id, 'user'), user: await userPayload(row.id), refreshExpiresAt: refreshExpiresAt() });
+    // The account is already theirs. An unavailable authenticator service must never turn this into a failed sign-up.
+    const passkeyOptions = origin && b.data.offerPasskey
+      ? await signupPasskeyOptions(req, reply, origin, refresh, passwordHash).catch(() => {
+          req.log.warn('Could not prepare passkey enrollment after sign-up');
+        })
+      : undefined;
+    return reply.send({ ...signAccess(app, row.id, 'user'), user: await userPayload(row.id), refreshExpiresAt: refreshExpiresAt(), passkeyOptions });
   });
 
   app.post('/auth/refresh', async (req, reply) => {

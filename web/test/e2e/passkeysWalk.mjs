@@ -18,7 +18,8 @@ const base = process.env.BASE;
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/, 'disposable loopback server required');
 const port = Number(new URL(base).port) + 1;
 const origin = `https://localhost:${port}`;
-assert.equal((await (await fetch(base + '/auth/config')).json()).passkeyOrigin, origin, 'check PUBLIC_ORIGIN');
+const config = await (await fetch(base + '/auth/config')).json();
+assert.equal(config.passkeyOrigin, origin, 'check PUBLIC_ORIGIN');
 
 // Trust this certificate only in our temporary Chromium profile. Never install a CA or disable TLS verification globally.
 function loopbackCertificate() {
@@ -49,8 +50,8 @@ function totp(secret) {
   return String((h.readUInt32BE(h.at(-1) & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
 }
 
-async function fixture(path, token, body) {
-  const result = await fetch(base + path, { method: 'POST', headers: {
+async function fixture(path, token, body, method = 'POST') {
+  const result = await fetch(base + path, { method, headers: {
     authorization: `Bearer ${token}`, 'content-type': 'application/json',
   }, body: JSON.stringify(body) });
   assert.equal(result.status, 200, path);
@@ -166,6 +167,71 @@ try {
   console.log('✓ two keys, removal and refusal of a still-local revoked credential');
 
   await cdp.send('WebAuthn.clearCredentials', device);
+  // Sign-up supplies the registration challenge. Nobody should have to type their new password again.
+  const offer = 'form[data-signup-passkey]';
+  const create = offer + ' button[type=submit]';
+  const signUp = async () => {
+    await page.waitForSelector('[data-create-account]');
+    await page.click('[data-create-account]');
+    await page.waitForSelector('form input[autocomplete=new-password]');
+    const username = 'reader-' + randomBytes(5).toString('hex');
+    await page.type('form input[autocomplete=username]', username);
+    const fields = await page.$$('form input[autocomplete=new-password]');
+    assert.equal(fields.length, 2);
+    for (const field of fields) await field.type(password);
+    const { user, passkeyOptions } = await click('form button[type=submit]', '/auth/register');
+    accounts.push(user);
+    assert.equal(user.username, username);
+    assert.ok(passkeyOptions?.challenge);
+    await page.waitForSelector(create);
+    assert.equal(await page.$('input[type=password]'), null);
+    return user;
+  };
+  const registration = allowRegistration => fixture('/api/admin/settings', admin.accessToken, { allowRegistration }, 'PATCH');
+  const enrollmentRequests = [];
+  const observe = req => {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith('/auth/passkeys/register/')) enrollmentRequests.push(path);
+  };
+  page.on('request', observe);
+  try {
+    if (!config.allowRegistration) await registration(true);
+    await page.reload();
+    const accepted = await signUp();
+    const name = offer + ' input[name=name]';
+    assert.ok(await page.$eval(name, input => input.value.trim()));
+    await page.$eval(name, input => input.select());
+    await page.keyboard.type('New reader key');
+    await click(create, '/auth/passkeys/register/verify');
+    await account(accepted);
+    assert.equal(await page.$eval('#passkeys bdi', el => el.textContent), 'New reader key');
+    await signOut();
+    assert.equal((await click(button, verify)).user.id, accepted.id);
+    await account(accepted);
+    await signOut();
+    console.log('✓ optional enrollment at sign-up without retyping a password, then passkey sign-in');
+
+    await cdp.send('WebAuthn.clearCredentials', device);
+    const skipped = await signUp();
+    await cdp.send('WebAuthn.setUserVerified', { ...device, isUserVerified: false });
+    await page.click(create);
+    await page.waitForSelector(create + ':enabled');
+    assert.equal(await page.$(offer + ' [role=alert]'), null);
+    await page.click(offer + ' button[data-skip-passkey]');
+    await account(skipped);
+    assert.equal(await page.$('#passkeys bdi'), null);
+    await signOut();
+    assert.equal((await submitPasswordForm(page, skipped.username, password)).status(), 200);
+    await account(skipped);
+    await signOut();
+    assert.deepEqual(enrollmentRequests, ['/auth/passkeys/register/verify'], 'no second password check or verification after cancellation');
+    console.log('✓ cancelling enrollment keeps Not now available, and the password still works');
+  } finally {
+    page.off('request', observe);
+    if (!config.allowRegistration) await registration(false);
+    await cdp.send('WebAuthn.setUserVerified', { ...device, isUserVerified: true });
+  }
+
   const second = await (await submitPasswordForm(page, two.username, password)).json();
   await account(two);
   const { secret } = await fixture('/auth/totp/setup', second.accessToken, {});

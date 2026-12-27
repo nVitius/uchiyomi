@@ -1212,13 +1212,19 @@ signed in on that browser to an identity at the provider. The whole mode is unde
 [Single sign-on (OIDC)](#single-sign-on-oidc), below.
 
 **Signing up** (the form since v0.61.0). `POST /auth/register` `{username, password, displayName?, deviceId?,
-deviceName?}` works only while **Admin → Settings → Server → Open registration** is on — `GET /auth/config` says so as
+deviceName?, offerPasskey?}` works only while **Admin → Settings → Server → Open registration** is on — `GET /auth/config` says so as
 `allowRegistration`, which the sign-in screen reads to offer *Create an account*, and which is always false on
 Uchiyomi Desktop — and is otherwise **403** `registration_disabled`. It makes a member (role `user`), with the
 new-member defaults (`newMemberDefaults` under [Admin](#admin)), and signs them in exactly as `/auth/login` does: the same body, cookies and session, named by `deviceId`/`deviceName` like a sign-in's.
 A name that differs from an existing one only in case is taken (**409** `username_taken`, as is the name itself),
 and two sign-ups racing for one name end in one account and a 409, never a 500. **400** is `bad_request` (a name
 outside letters, numbers, `.`, `_`, `-`, 2–64 long) or `weak_password`.
+
+At the configured `passkeyOrigin`, a WebAuthn-capable browser can send `offerPasskey: true` to request an
+optional `passkeyOptions` field alongside the new session. These are the same creation options and five-minute
+cookie as `/auth/passkeys/register/options`. If the user chooses to enroll, complete `/auth/passkeys/register/verify`
+in that session. No second password submission is needed. A missing, declined or expired offer leaves the account
+signed in. Use the usual password confirmation for any later enrollment.
 
 **Two-factor enrolment is one way.** `POST /auth/totp/setup` writes a *pending* secret and answers
 `{secret, otpauth, qr}`; nothing is enforced until `POST /auth/totp/enable` `{code, password}` confirms a code from
