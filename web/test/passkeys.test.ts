@@ -34,21 +34,22 @@ test('only a capable browser at the configured HTTPS origin sees passkeys', () =
   browser.PublicKeyCredential = key;
 });
 
-test('the same Account action uses browser management or reader eligibility, independently of cache ownership', async (t) => {
+test('Account loads browser management or a read-only reader list, independently of cache ownership', async (t) => {
   const config = { passkeyOrigin, mobilePasskey: true };
   const signal = new AbortController().signal;
   setCurrentUser('owner');
   t.after(() => { browser.window = page; setCurrentUser(null); });
-  let eligible = true;
+  const saved = { name: 'Phone', createdAt: '2026-12-01T12:00:00Z', lastUsedAt: null };
+  let readerResponse: object;
   const paths: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const path = url.split('?')[0];
     paths.push(path);
-    return Response.json(path === '/auth/passkeys' ? { passkeys: [] } : { eligible });
+    return Response.json(path === '/auth/passkeys' ? { passkeys: [{ id: 'removal-id', ...saved }] } : readerResponse);
   });
   const inline = passkeySettings(config, 'owner')!;
   assert.equal(inline.hosted, null);
-  assert.deepEqual(await inline.load(signal), { passkeys: [] });
+  assert.deepEqual(await inline.load(signal), { passkeys: [{ id: 'removal-id', ...saved }] });
   for (const platform of ['ios', 'android']) {
     const reader = { platform, protocolVersion: 2, serverOrigin: passkeyOrigin };
     browser.window = { ...page, uchiyomiNative: reader };
@@ -61,12 +62,14 @@ test('the same Account action uses browser management or reader eligibility, ind
     assert.equal(settings.hosted?.origin, passkeyOrigin);
     assert.notEqual(settings.key, inline.key);
     assert.notEqual(settings.key, passkeySettings(config, 'other')!.key);
-    eligible = true;
+    readerResponse = { eligible: true }; // Earlier servers only reported eligibility.
     assert.deepEqual(await settings.load(signal), { passkeys: null });
-    eligible = false;
+    readerResponse = { eligible: true, passkeys: [saved] };
+    assert.deepEqual(await settings.load(signal), { passkeys: [saved] });
+    readerResponse = { eligible: false, passkeys: [saved] };
     assert.equal(await settings.load(signal), null);
   }
-  assert.deepEqual(paths, ['/auth/passkeys', ...Array(4).fill('/auth/passkeys/mobile')]);
+  assert.deepEqual(paths, ['/auth/passkeys', ...Array(6).fill('/auth/passkeys/mobile')]);
 });
 
 test('unsupported or cancelled AutoFill issues no request, and cancelling a browser prompt is benign', async (t) => {

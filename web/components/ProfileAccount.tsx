@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { refusalBody, requestFailure } from '@/lib/refusals';
 import { useAuth } from '@/lib/auth';
 import { dayText, relativeTime } from '@/lib/format';
-import { createPasskey, passkeyCancelled, passkeySettings, type Passkey, type PasskeySettings } from '@/lib/passkeys';
+import { createPasskey, passkeyCancelled, passkeySettings, type PasskeySettings } from '@/lib/passkeys';
 import { deviceName, shownDeviceName } from '@/lib/device';
 import { readShownOnce, writeShownOnce } from '@/lib/shownOnce';
 import { Avatar } from '@/components/Avatar';
@@ -159,11 +159,13 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
 
 /* ================================= Passkeys ================================= */
 
+type PasskeyAction = 'add' | { id: string; name: string };
+
 function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings; totpEnabled: boolean }) {
   const { owner, hosted } = settings;
   const toast = useToast();
   const formId = useId();
-  const [action, setAction] = useState<'add' | Passkey | null>(null);
+  const [action, setAction] = useState<PasskeyAction | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
@@ -175,6 +177,12 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
   if (error instanceof ApiError && error.status === 403) return null;
   if (!error && !data) return null;
 
+  const done = (completed: PasskeyAction) => {
+    toast(completed === 'add' ? tr('Passkey added') : tr('Passkey removed'), 'success');
+    setAction(null);
+    void refetch();
+  };
+
   const add = async (button: HTMLButtonElement) => {
     if (!hosted) { setAction(action ? null : 'add'); return; }
     if (pending.current) return;
@@ -183,7 +191,7 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
     setBusy(true);
     try {
       const result = await hosted.open(button, controller.signal);
-      if (result === 'added') toast(tr('Passkey added'), 'success');
+      if (result === 'added') done('add');
       if (result === 'cancelled') toast(tr('Cancelled'));
       if (result === 'failed') toast(tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
     } catch (e) {
@@ -204,26 +212,22 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
       {error ? <Row label={tr('Could not load these settings.')}>
         <button type="button" className="btn-key" onClick={() => void refetch()}>{tr('Try again')}</button>
       </Row> : <Row label={tr('Sign in without typing your password.')} />}
-      {data?.passkeys?.map((key) => (
-        <Row key={key.id} label={<bdi className="break-all">{key.name}</bdi>}
-          help={<>{tr('Created {when}', { when: dayText(Date.parse(key.createdAt), true) })} · {key.lastUsedAt
-            ? tr('last used {when}', { when: relativeTime(key.lastUsedAt) }) : tr('never used')}</>}>
-          <button type="button" disabled={!!action} aria-controls={formId} aria-label={tr('Remove “{name}”?', { name: key.name })}
-            onClick={() => setAction(key)} className="btn-key btn-key-danger">{tr('Remove')}</button>
+      {data?.passkeys?.map(({ id, name, createdAt, lastUsedAt }, index) => (
+        <Row key={id ?? index} label={<bdi className="break-all">{name}</bdi>}
+          help={<>{tr('Created {when}', { when: dayText(Date.parse(createdAt), true) })} · {lastUsedAt
+            ? tr('last used {when}', { when: relativeTime(lastUsedAt) }) : tr('never used')}</>}>
+          {id && <button type="button" disabled={!!action} aria-controls={formId} aria-label={tr('Remove “{name}”?', { name })}
+            onClick={() => setAction({ id, name })} className="btn-key btn-key-danger">{tr('Remove')}</button>}
         </Row>
       ))}
-      {action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy, setBusy }} onDone={() => {
-        toast(action === 'add' ? tr('Passkey added') : tr('Passkey removed'), 'success');
-        setAction(null);
-        void refetch();
-      }} />}
+      {action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy, setBusy }} onDone={() => done(action)} />}
     </Section>
   );
 }
 
 /** The hosted page uses this same confirmation form and WebAuthn ceremony, with an additional account check. */
 export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy, onDone, mobileRequest, onRejected }: {
-  formId?: string; owner: string; totpEnabled: boolean; action: 'add' | Passkey;
+  formId?: string; owner: string; totpEnabled: boolean; action: PasskeyAction;
   busy: boolean; setBusy: (busy: boolean) => void; onDone: () => void;
   mobileRequest?: string; onRejected?: () => void;
 }) {

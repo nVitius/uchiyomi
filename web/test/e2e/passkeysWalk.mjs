@@ -259,14 +259,30 @@ try {
   await signOut();
   console.log('✓ separate accounts and enrollment with two-factor authentication');
 
-  const state = randomBytes(24).toString('base64url');
-  const codeVerifier = randomBytes(32).toString('base64url');
-  const challenge = createHash('sha256').update(codeVerifier).digest('base64url');
   let approvals = 0;
   page.on('request', r => { if (new URL(r.url()).pathname === '/auth/mobile/authorize') approvals++; });
+  const openSignIn = async () => {
+    const state = randomBytes(24).toString('base64url');
+    const codeVerifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    await page.goto(`${origin}/mobile-sign-in/?state=${state}&code_challenge=${challenge}`);
+    await page.waitForSelector(button);
+    return { state, codeVerifier };
+  };
+  const approve = async (state, priorApprovals) => {
+    await page.waitForSelector('main button');
+    assert.equal(await page.$eval('main button', el => el.textContent), 'Continue as ' + two.username);
+    assert.equal(approvals, priorApprovals);
+    const { code } = await click('main button', '/auth/mobile/authorize');
+    const callback = new URL(await (await page.waitForSelector('a[href*="code="]')).evaluate(el => el.href));
+    assert.equal(callback.protocol, 'com.uchiyomi.reader:');
+    assert.equal(callback.searchParams.get('iss'), origin);
+    assert.ok(callback.searchParams.get('state') === state);
+    assert.ok(callback.searchParams.get('code') === code);
+    return code;
+  };
   await page.setViewport({ width: 390, height: 844 });
-  await page.goto(`${origin}/mobile-sign-in/?state=${state}&code_challenge=${challenge}`);
-  await page.waitForSelector(button);
+  const { state, codeVerifier } = await openSignIn();
   await page.click('[data-remember]');
   assert.equal((await click(button, verify, 401)).error, 'totp_required');
   await page.waitForSelector('#login-code');
@@ -278,26 +294,18 @@ try {
   await page.waitForSelector('form [role=alert]');
   await page.type('#login-code', recoveryCodes[1]);
   assert.equal((await click('form button[type=submit]', '/auth/passkeys/login/code')).user.id, two.id);
-  await page.waitForSelector('main button');
+  const code = await approve(state, 0);
   assert.equal(await remembered(), true);
-  assert.equal(await page.$eval('main button', el => el.textContent), 'Continue as ' + two.username);
-  assert.equal(approvals, 0);
-  const { code } = await click('main button', '/auth/mobile/authorize');
-  const callback = new URL(await (await page.waitForSelector('a[href*="code="]')).evaluate(el => el.href));
-  assert.equal(callback.protocol, 'com.uchiyomi.reader:');
-  assert.equal(callback.searchParams.get('iss'), origin);
-  assert.equal(callback.searchParams.get('state'), state);
-  assert.equal(callback.searchParams.get('code'), code);
 
   // Separate cookie jar for the app. Browser sign-out must leave the redeemed session usable.
   const app = await (await browser.createBrowserContext()).newPage();
   await app.goto(origin + '/auth/config');
-  const exchange = verifier => app.evaluate(async (code, codeVerifier) => (await fetch('/auth/mobile/exchange', {
+  const exchange = (code, verifier) => app.evaluate(async (code, codeVerifier) => (await fetch('/auth/mobile/exchange', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, codeVerifier }),
   })).status, code, verifier);
-  assert.equal(await exchange('A'.repeat(43)), 400);
-  assert.equal(await exchange(codeVerifier), 204);
-  assert.equal(await exchange(codeVerifier), 400);
+  assert.equal(await exchange(code, 'A'.repeat(43)), 400);
+  assert.equal(await exchange(code, codeVerifier), 204);
+  assert.equal(await exchange(code, codeVerifier), 400);
   assert.equal(await page.evaluate(async () => (await fetch('/auth/logout', { method: 'POST' })).status), 200);
   assert.equal(await app.evaluate(async () => (await (await fetch('/auth/refresh', { method: 'POST' })).json()).user.id), two.id);
   console.log('✓ mobile second factor, explicit approval, callback, one-time exchange and independent refresh');
@@ -322,10 +330,20 @@ try {
   await app.waitForSelector(add);
   assert.deepEqual(await passkeyCard(app, add), browserCard, 'the reader and browser offer the same passkey action');
   assert.equal(await app.$(form), null, 'the app must not enroll locally');
-  app.on('request', req => {
+  const checkReaderKeys = async (added, used = false) => {
+    const names = await app.$$eval('#passkeys bdi', keys => keys.map(key => key.innerText));
+    assert.deepEqual(names.sort(), added ? ['Other reader', 'Phone key'] : ['Other reader']);
+    const card = await app.$eval('#passkeys', el => el.innerText.replace(/\s+/g, ' '));
+    assert.match(card, /Other reader Created [^·]+\d{4} · last used /);
+    if (added) assert.match(card, used ? /Phone key Created [^·]+\d{4} · last used / : /Phone key Created [^·]+\d{4} · never used/);
+    assert.doesNotMatch(card, /Remove/, 'reader sessions cannot remove passkeys');
+  };
+  await checkReaderKeys(false);
+  const guardSession = req => {
     const path = new URL(req.url()).pathname;
     if (req.isNavigationRequest() || /^\/auth\/(mobile|switch|logout|login|leave)\b/.test(path)) failures.push(path);
-  });
+  };
+  app.on('request', guardSession);
 
   const start = async () => {
     await app.bringToFront();
@@ -366,6 +384,8 @@ try {
     const notice = added ? 'Passkey added' : result === 'cancelled' ? 'Cancelled' : 'Could not confirm passkey setup';
     await app.waitForFunction(text => document.body.innerText.includes(text), {}, notice);
     assert.equal(await app.evaluate(() => document.body.innerText.includes('Passkey added')), added);
+    if (added) await app.waitForFunction(() => document.querySelector('#passkeys')?.innerText.includes('Phone key'));
+    await checkReaderKeys(added);
   };
 
   // An anonymous sheet cannot sign up, even with Open registration on. A claimed success alone
@@ -409,15 +429,39 @@ try {
   await finish(enrolling, await callbackResult(enrolling, 'added'), true);
   assert.equal(approvals, 1, 'no second sign-in approval');
   assert.equal(await app.evaluate(async () => (await (await fetch('/auth/refresh', { method: 'POST' })).json()).user.id), two.id);
+  app.off('request', guardSession);
+  await app.reload();
+  await app.waitForSelector(add);
+  await checkReaderKeys(true);
   await page.bringToFront();
   await page.goto(origin + '/profile/?tab=account');
   await account(two);
   assert.ok((await page.$eval('#passkeys', el => el.textContent)).includes('Phone key'));
   await signOut();
-  await signInWithRecovery(recoveryCodes[4]); // only the newly enrolled credential remains in the authenticator
+  console.log('✓ hosted enrollment checks both factors, updates the reader list in place and keeps it after reload');
+
+  // Sign out through Account, then redeem a fresh approval with only the newly enrolled key available.
+  await app.bringToFront();
+  const [logout] = await Promise.all([
+    response('/auth/logout', app), app.waitForNavigation({ waitUntil: 'domcontentloaded' }), app.click('#sign-out button'),
+  ]);
+  assert.equal(logout.status(), 200);
+  assert.equal(await app.evaluate(async () => (await fetch('/auth/refresh', { method: 'POST' })).status), 401);
+  await page.bringToFront();
+  const next = await openSignIn();
+  await signInWithRecovery(recoveryCodes[4]);
+  assert.equal(await exchange(await approve(next.state, 1), next.codeVerifier), 204);
+  assert.equal(approvals, 2);
+  await app.bringToFront();
+  await app.goto(accountURL);
+  await app.waitForSelector(add);
+  assert.ok((await app.$eval('#signed-in', el => el.textContent)).includes('@' + two.username));
+  await checkReaderKeys(true, true);
+  await page.bringToFront();
+  await page.goto(accountURL);
   await account(two);
   assert.deepEqual(failures, [], 'no browser exceptions, server errors or app login changes');
-  console.log('✓ hosted passkey enrollment switches only the browser, checks both factors and confirms the saved key');
+  console.log('✓ a fresh reader sign-in with the new key shows both passkeys and updated last use');
 } finally {
   await browser?.close();
   proxy.close();

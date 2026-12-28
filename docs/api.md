@@ -1204,8 +1204,11 @@ These routes are absent on Desktop, in SSO-only mode (including rescue) and with
 Each API call needs the caller's access JWT and matching live refresh cookie. The reader and the browser keep
 their own sessions throughout.
 
-1. The reader checks `GET /auth/passkeys/mobile` for eligibility and posts `{}` to `/auth/passkeys/mobile/start`
-   on a tap. The opaque `request` expires after ten minutes or with the issuing mobile session, whichever comes first.
+1. The reader calls `GET /auth/passkeys/mobile` when opening Account and after confirmed enrollment.
+   Eligible sessions receive `{eligible: true, passkeys}`. Each entry contains only `name`, `createdAt` and
+   `lastUsedAt` for the signed-in account and configured RP ID. Earlier servers omit the list.
+   On a tap, the reader posts `{}` to `/auth/passkeys/mobile/start`. The opaque `request` expires after ten
+   minutes or with the issuing mobile session, whichever comes first.
 2. The app opens `/mobile-passkey/#state=…&request=…` at the selected HTTPS origin. The browser signs in if
    needed and posts `{request}` to `/auth/passkeys/mobile/check`. On **403** `wrong_account`, ask the user to
    sign in with the matching account in the browser. The request cannot sign anyone in.
