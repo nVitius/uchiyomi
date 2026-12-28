@@ -3439,15 +3439,15 @@ CONFIGURATION.md). The key stays on the server; the page only says whether one i
 that did not choose ComicVine, nothing is sent to ComicVine.
 
 With both, each series in that library is matched to its ComicVine *volume* (a run, such as *Saga* (2012) or *Batman*
-(2016)) — right away when you tick the box, then with the nightly repair for series added later. The match goes by the
+(2016)) — right away once the box is ticked and a key is set, in either order, then with the nightly repair for series added later. The match goes by the
 series' name, and by the year when the name carries one in brackets, as comic folders usually do: a series called
 *Batman (2016)* gets the 2016 volume. When the name alone fits two volumes and there is no year, nothing is guessed. A
 match gives the series ComicVine's cover where it has no cover of its own from a source or an earlier find, and, with
 **Fill in missing details** on, ComicVine's description where it has none — never over what the files, the source or
 you in **Edit details** said. A series ComicVine had nothing for is looked up again after a month. ComicVine allows a
-key 200 requests an hour, so the server asks about at most 50 series a run, one at a time, and remembers the answers.
+key 200 requests an hour, so the server asks about at most 150 series a run, one at a time, and remembers the answers.
 
-In **Edit details → Details**, with a key set, a **ComicVine** row searches ComicVine for any series (prefilled with
+To see or change a series' match, open the series, then **More → Edit details → Details**: with a key set, a **ComicVine** row searches ComicVine for any series (prefilled with
 its name and year): **Link** picks its volume by hand — the nightly then leaves that choice alone — and **Use
 description** puts the volume's description into *Description*. **Unlink** hands the series back to the automatic
 match.
@@ -4298,10 +4298,11 @@ keeps the chapters already saved.
 In a browser or Home Screen app, keep Uchiyomi open while downloading. If you close it, the queue
 resumes when you return to the same account on this device with a connection.
 
-In the [iPhone and iPad app](IOS.md#lock-screen-download-progress), you can switch apps or lock
-the screen once your chapters are queued. Lock Screen progress counts transfers. Reopen Uchiyomi
-to finish saving the chapters, even if you're already offline. Check **Offline** for the saved
-count before you leave. Swiping Uchiyomi away in the app switcher stops unfinished transfers.
+In the [iPhone and iPad app](IOS.md#background-chapter-downloads), you can switch apps or lock
+the screen once your chapters are queued. On iOS and iPadOS 26 or later, the Lock Screen may
+show how many files have arrived. Downloads continue even when the progress display is unavailable.
+Reopen Uchiyomi to finish saving the chapters, even if you're already offline. Check **Offline** for
+the saved count before you leave. Swiping Uchiyomi away in the app switcher stops unfinished transfers.
 
 With **Keep favorites offline** on (**Profile → Settings → This device**), your favorites' next
 unread chapters download automatically while you're online. **Sync now** checks them immediately.
