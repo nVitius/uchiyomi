@@ -2,7 +2,9 @@
 // The full enrollment, AutoFill and sign-in flow runs against a virtual authenticator in test/e2e.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { passkeyCancelled, passkeysAvailable, requestPasskey } from '../lib/passkeys';
+import { passkeyCancelled, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
+import { setCurrentUser } from '../lib/api';
+import { usesNativeCache } from '../lib/native';
 
 const passkeyOrigin = 'https://reader.example.test:8443';
 const page = { isSecureContext: true, location: new URL(passkeyOrigin) };
@@ -30,6 +32,41 @@ test('only a capable browser at the configured HTTPS origin sees passkeys', () =
   delete browser.PublicKeyCredential;
   assert.equal(passkeysAvailable(config), false);
   browser.PublicKeyCredential = key;
+});
+
+test('the same Account action uses browser management or reader eligibility, independently of cache ownership', async (t) => {
+  const config = { passkeyOrigin, mobilePasskey: true };
+  const signal = new AbortController().signal;
+  setCurrentUser('owner');
+  t.after(() => { browser.window = page; setCurrentUser(null); });
+  let eligible = true;
+  const paths: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = url.split('?')[0];
+    paths.push(path);
+    return Response.json(path === '/auth/passkeys' ? { passkeys: [] } : { eligible });
+  });
+  const inline = passkeySettings(config, 'owner')!;
+  assert.equal(inline.hosted, null);
+  assert.deepEqual(await inline.load(signal), { passkeys: [] });
+  for (const platform of ['ios', 'android']) {
+    const reader = { platform, protocolVersion: 2, serverOrigin: passkeyOrigin };
+    browser.window = { ...page, uchiyomiNative: reader };
+    assert.equal(passkeySettings(config, 'owner'), null, 'no inline fallback on an older reader');
+    browser.window.uchiyomiNative = { ...reader, passkeyEnrollment: { version: 1 } };
+    assert.equal(usesNativeCache(), platform === 'ios');
+    assert.equal(passkeysAvailable(config), false);
+    assert.equal(passkeySettings({ passkeyOrigin }, 'owner'), null);
+    const settings = passkeySettings(config, 'owner')!;
+    assert.equal(settings.hosted?.origin, passkeyOrigin);
+    assert.notEqual(settings.key, inline.key);
+    assert.notEqual(settings.key, passkeySettings(config, 'other')!.key);
+    eligible = true;
+    assert.deepEqual(await settings.load(signal), { passkeys: null });
+    eligible = false;
+    assert.equal(await settings.load(signal), null);
+  }
+  assert.deepEqual(paths, ['/auth/passkeys', ...Array(4).fill('/auth/passkeys/mobile')]);
 });
 
 test('unsupported or cancelled AutoFill issues no request, and cancelling a browser prompt is benign', async (t) => {

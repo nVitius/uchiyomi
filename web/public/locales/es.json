@@ -2,7 +2,7 @@
   "_meta": {
     "language": "es",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4987
+    "strings": 4986
   },
   "AniList manga URL or ID": "URL o ID del manga en AniList",
   "Could not load the AniList link.": "No se pudo cargar el enlace de AniList.",
@@ -4903,7 +4903,7 @@
   "Sign in again to confirm your identity.": "Vuelve a iniciar sesión para confirmar tu identidad.",
   "Sign in with a passkey": "Iniciar sesión con una llave de acceso",
   "Passkeys": "Llaves de acceso",
-  "Use a passkey to sign in without typing your password. You can still use your password.": "Usa una llave de acceso para iniciar sesión sin escribir la contraseña. Puedes seguir usando tu contraseña.",
+  "Sign in without typing your password.": "Inicia sesión sin escribir tu contraseña.",
   "Your account is ready": "Tu cuenta está lista",
   "Sign in next time with your face, fingerprint or device PIN. You can still use your password.": "La próxima vez, inicia sesión con el reconocimiento facial, la huella digital o el PIN de tu dispositivo. Puedes seguir usando tu contraseña.",
   "You can add a passkey later in Profile → Account.": "Puedes añadir una llave de acceso más adelante en Perfil → Cuenta.",
@@ -4911,7 +4911,6 @@
   "Passkey name": "Nombre de la llave de acceso",
   "Create a passkey": "Crear una llave de acceso",
   "Add passkey": "Añadir llave de acceso",
-  "Confirm your password on {server} to add a passkey.": "Confirma tu contraseña en {server} para añadir una llave de acceso.",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "No se pudo confirmar la creación de la llave de acceso. Revisa tus llaves de acceso en el navegador.",
   "Sign in with the account you use in the app.": "Inicia sesión con la cuenta que usas en la aplicación.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "En este navegador has iniciado sesión con otra cuenta. Inicia sesión con la cuenta que usas en la aplicación.",

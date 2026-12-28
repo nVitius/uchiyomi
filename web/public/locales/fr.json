@@ -2,7 +2,7 @@
   "_meta": {
     "language": "fr",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4987
+    "strings": 4986
   },
   "AniList manga URL or ID": "URL ou identifiant du manga sur AniList",
   "Could not load the AniList link.": "Impossible de charger le lien AniList.",
@@ -4903,7 +4903,7 @@
   "Sign in again to confirm your identity.": "Reconnectez-vous pour confirmer votre identité.",
   "Sign in with a passkey": "Se connecter avec une clé d’accès",
   "Passkeys": "Clés d’accès",
-  "Use a passkey to sign in without typing your password. You can still use your password.": "Connectez-vous avec une clé d’accès sans saisir votre mot de passe. Vous pouvez toujours utiliser votre mot de passe.",
+  "Sign in without typing your password.": "Connectez-vous sans saisir votre mot de passe.",
   "Your account is ready": "Votre compte est prêt",
   "Sign in next time with your face, fingerprint or device PIN. You can still use your password.": "La prochaine fois, connectez-vous avec la reconnaissance faciale, votre empreinte digitale ou le code PIN de votre appareil. Vous pouvez toujours utiliser votre mot de passe.",
   "You can add a passkey later in Profile → Account.": "Vous pourrez ajouter une clé d’accès plus tard dans Profil → Compte.",
@@ -4911,7 +4911,6 @@
   "Passkey name": "Nom de la clé d’accès",
   "Create a passkey": "Créer une clé d’accès",
   "Add passkey": "Ajouter une clé d’accès",
-  "Confirm your password on {server} to add a passkey.": "Confirmez votre mot de passe sur {server} pour ajouter une clé d’accès.",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "Impossible de confirmer la création de la clé d’accès. Vérifiez vos clés d’accès dans un navigateur.",
   "Sign in with the account you use in the app.": "Connectez-vous avec le compte que vous utilisez dans l’application.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "Un autre compte est connecté dans ce navigateur. Connectez-vous avec le compte que vous utilisez dans l’application.",

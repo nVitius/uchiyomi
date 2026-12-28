@@ -1200,7 +1200,7 @@ These routes are absent on Desktop, in SSO-only mode (including rescue) and with
 - Each POST allows ten attempts per address in five minutes, except login options (60 for AutoFill).
   Both registration and authentication require user verification. Passkey sessions can approve a mobile sign-in.
 
-**Adding a passkey from iOS.** A server advertising `mobilePasskey: true` supports a separate enrollment sheet.
+**Adding a passkey from a reader.** A server advertising `mobilePasskey: true` supports hosted enrollment.
 Each API call needs the caller's access JWT and matching live refresh cookie. The reader and the browser keep
 their own sessions throughout.
 
@@ -1215,6 +1215,22 @@ their own sessions throughout.
 4. The fixed `com.uchiyomi.reader:/mobile-passkey` callback carries only `state`, `iss` and `result`.
    After the sheet closes, the original reader posts `{request}` to `/auth/passkeys/mobile/finish` once,
    including on cancellation. This cancels unfinished requests. Only `{added: true}` confirms success.
+
+**Reader bridge for passkeys.** The same Account button works in a browser and in a compatible reader.
+At document start, the reader exposes `window.uchiyomiNative` with `protocolVersion: 2`, `platform`
+(`ios` or `android`), its exact HTTPS `serverOrigin` and `passkeyEnrollment: { version: 1 }`.
+The origin must match the server's `passkeyOrigin`. iOS implements this contract today. A future Android
+reader can implement it independently of the iOS cache and navigation features.
+
+- Bind a trusted tap on `button[data-uchiyomi-add-passkey]` to that button, the active Account document,
+  account and server. Accept one bubbling `uchiyomi:passkey-start` from that button within 30 seconds.
+  Read only its opaque `data-passkey-request` (43 base64url characters). The reader generates its own
+  state and builds the fixed HTTPS URL above. Never accept a destination URL from the page.
+- Dispatch `uchiyomi:passkey-open` on the same button when presenting the system browser. After checking
+  the fixed callback, state and issuer, dispatch `uchiyomi:passkey-result` with `detail` set to `added`,
+  `cancelled` or `failed`. Report dismissal as cancellation. The page confirms the result with the server.
+- Retire the sheet if the button or request marker disappears, or if the document, account or server
+  changes. Discard stale results. The bridge never passes a password, session or sign-in code.
 
 When `GET /auth/config` advertises `mobileSignIn: true`, the iOS app can open the server's
 `/mobile-sign-in/` page. After the user confirms the account, the page posts its state and S256

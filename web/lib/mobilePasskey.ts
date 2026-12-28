@@ -1,6 +1,6 @@
 import { api, getCurrentUser } from './api';
 import { ssoOnly, type AuthConfig } from './authConfig';
-import { nativeHost } from './native';
+import { readerBridge } from './native';
 
 const token = /^[A-Za-z0-9_-]{43}$/;
 type Result = 'added' | 'cancelled' | 'failed';
@@ -22,19 +22,27 @@ export function mobilePasskeyCallback(origin: string, state: string, result: Res
   return url.href;
 }
 
-/** Opt in only when both the selected server and this particular iOS wrapper support the sheet. */
-export function mobilePasskeyOrigin(config: AuthConfig | undefined): string | null {
-  const host = nativeHost();
-  if (host?.passkeyEnrollment?.version !== 1 || config?.mobilePasskey !== true || config.desktop || ssoOnly(config)
-      || !config.passkeyOrigin || host.serverOrigin !== config.passkeyOrigin) return null;
+function enrollmentOrigin(): string | null {
+  const host = readerBridge();
+  if (host?.passkeyEnrollment?.version !== 1) return null;
   try {
     const url = new URL(host.serverOrigin);
     return url.protocol === 'https:' && url.origin === host.serverOrigin ? url.origin : null;
   } catch { return null; }
 }
 
-// The isolated WebKit world only accepts a start on the same button as a trusted tap.
-// Removing its request marker also tells native to retire the corresponding sheet.
+/** Version 1 binds a trusted tap and all subsequent events to the same Add passkey button. */
+export function hostedEnrollment(config: AuthConfig | undefined, owner: string) {
+  const origin = enrollmentOrigin();
+  if (!origin || config?.mobilePasskey !== true || config.desktop || ssoOnly(config) || config.passkeyOrigin !== origin) return null;
+  return {
+    origin,
+    buttonProps: { 'data-uchiyomi-add-passkey': '' },
+    open: (button: HTMLButtonElement, signal: AbortSignal) => enrollMobilePasskey(button, owner, origin, signal),
+  };
+}
+
+// Removing the request marker also tells the reader to retire the corresponding sheet.
 function present(button: HTMLButtonElement, request: string, signal: AbortSignal): Promise<Result> {
   return new Promise(resolve => {
     const finish = (result: Result) => {
@@ -64,22 +72,27 @@ function present(button: HTMLButtonElement, request: string, signal: AbortSignal
 }
 
 /** A callback is only a wake-up. The same reader session must confirm that the server actually saved a key. */
-export async function enrollMobilePasskey(
+async function enrollMobilePasskey(
   button: HTMLButtonElement, owner: string, origin: string, signal: AbortSignal,
 ): Promise<Result | null> {
-  const current = () => !signal.aborted && button.isConnected && getCurrentUser() === owner && nativeHost()?.serverOrigin === origin;
+  const current = () => !signal.aborted && button.isConnected && getCurrentUser() === owner && enrollmentOrigin() === origin;
   if (!current()) return null;
-  const { request } = await api<{ request: string }>('/auth/passkeys/mobile/start', {
-    expectedOwnerId: owner, json: {}, signal,
-  });
-  if (!current()) return null;
-  if (typeof request !== 'string' || !token.test(request)) return 'failed';
-  const result = await present(button, request, signal);
-  if (!current()) return null;
-  const { added } = await api<{ added: boolean }>('/auth/passkeys/mobile/finish', {
-    expectedOwnerId: owner, json: { request }, signal,
-  });
-  if (!current()) return null;
-  if (added === true) return result === 'added' ? 'added' : 'failed';
-  return result === 'cancelled' ? 'cancelled' : 'failed';
+  try {
+    const { request } = await api<{ request: string }>('/auth/passkeys/mobile/start', {
+      expectedOwnerId: owner, json: {}, signal,
+    });
+    if (!current()) return null;
+    if (typeof request !== 'string' || !token.test(request)) return 'failed';
+    const result = await present(button, request, signal);
+    if (!current()) return null;
+    const { added } = await api<{ added: boolean }>('/auth/passkeys/mobile/finish', {
+      expectedOwnerId: owner, json: { request }, signal,
+    });
+    if (!current()) return null;
+    if (added === true) return result === 'added' ? 'added' : 'failed';
+    return result === 'cancelled' ? 'cancelled' : 'failed';
+  } catch (error) {
+    if (!current()) return null;
+    throw error;
+  }
 }

@@ -1,6 +1,7 @@
 // E2E_WALK_SCRIPT=test/e2e/passkeysWalk.mjs bash web/test/e2e/up.sh
 // Or run once with BASE=http://127.0.0.1:PORT against a disposable AIO server with
 // PUBLIC_ORIGIN=https://localhost:(PORT+1) and E2E_USER/E2E_PASS naming its test admin.
+// E2E_READER_PLATFORM=android exercises the same bridge with the web service worker active.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, X509Certificate } from 'node:crypto';
@@ -15,6 +16,8 @@ import { openControlledReader, submitPasswordForm } from './browserSignIn.mjs';
 import { fixtureLogin } from './loginCooldown.mjs';
 
 const base = process.env.BASE;
+const readerPlatform = process.env.E2E_READER_PLATFORM ?? 'ios';
+assert.ok(['ios', 'android'].includes(readerPlatform));
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/, 'disposable loopback server required');
 const port = Number(new URL(base).port) + 1;
 const origin = `https://localhost:${port}`;
@@ -101,8 +104,13 @@ try {
     await page.waitForSelector('#passkeys');
     assert.ok((await page.$eval('#signed-in', el => el.textContent)).includes('@' + user.username));
   };
+  const browserAdd = '#passkeys button[aria-expanded=false]';
+  const passkeyCard = async (client, button) => ({
+    description: await client.$eval('#passkeys p', el => el.innerText),
+    action: await client.$eval(button, el => el.innerText),
+  });
   const enroll = async (name, code) => {
-    await page.click('#passkeys button[aria-expanded=false]');
+    await page.click(browserAdd);
     await page.waitForSelector(form);
     await page.type(form + ' [name=name]', name);
     await page.type(form + ' [name=password]', password);
@@ -244,6 +252,8 @@ try {
   const { recoveryCodes } = await fixture('/auth/totp/enable', second.accessToken, { password, code: totp(secret) });
   await page.reload();
   await account(two);
+  const browserCard = await passkeyCard(page, browserAdd);
+  assert.deepEqual(browserCard, { description: 'Sign in without typing your password.', action: 'Add passkey' });
   const other = await enroll('Other reader', recoveryCodes[0]);
   assert.notEqual(other.userHandle, primary.userHandle);
   await signOut();
@@ -296,18 +306,21 @@ try {
   // button events and custom URL handoff are simulated. The account page and hosted form run as shipped.
   const add = '[data-uchiyomi-add-passkey]';
   await app.setViewport({ width: 390, height: 844 });
-  await app.evaluateOnNewDocument(serverOrigin => {
-    window.uchiyomiNative = { platform: 'ios', protocolVersion: 2, serverOrigin, passkeyEnrollment: { version: 1 } };
+  await app.evaluateOnNewDocument((serverOrigin, platform) => {
+    window.uchiyomiNative = { platform, protocolVersion: 2, serverOrigin, passkeyEnrollment: { version: 1 } };
     window.addEventListener('uchiyomi:passkey-start', event => {
       const button = event.target;
       window.enrollment = { button, request: button.dataset.passkeyRequest };
       button.dispatchEvent(new Event('uchiyomi:passkey-open', { bubbles: true }));
     });
-  }, origin);
+  }, origin, readerPlatform);
   app.on('pageerror', err => failures.push(err.message));
   app.on('response', res => { if (res.status() >= 500) failures.push(new URL(res.url()).pathname); });
-  await app.goto(origin + '/profile/?tab=account');
+  const accountURL = origin + '/profile/?tab=account';
+  if (readerPlatform === 'android') await openControlledReader(app, accountURL);
+  else await app.goto(accountURL);
   await app.waitForSelector(add);
+  assert.deepEqual(await passkeyCard(app, add), browserCard, 'the reader and browser offer the same passkey action');
   assert.equal(await app.$(form), null, 'the app must not enroll locally');
   app.on('request', req => {
     const path = new URL(req.url()).pathname;
@@ -336,13 +349,14 @@ try {
   };
   const finish = async ({ request }, result, added) => {
     await app.bringToFront();
-    const pending = response('/auth/passkeys/mobile/finish', app);
-    await app.evaluate(detail => {
-      const { button } = window.enrollment;
-      delete window.enrollment;
-      button.dispatchEvent(new CustomEvent('uchiyomi:passkey-result', { detail, bubbles: true }));
-    }, result);
-    const res = await pending;
+    const [res] = await Promise.all([
+      response('/auth/passkeys/mobile/finish', app),
+      app.evaluate(detail => {
+        const { button } = window.enrollment;
+        delete window.enrollment;
+        button.dispatchEvent(new CustomEvent('uchiyomi:passkey-result', { detail, bubbles: true }));
+      }, result),
+    ]);
     assert.equal(res.status(), 200);
     assert.equal(JSON.parse(res.request().postData()).request, request);
     assert.equal((await res.json()).added, added);
@@ -361,6 +375,10 @@ try {
     const cancelled = await start();
     await openSheet(cancelled);
     await page.waitForSelector(button);
+    // A worker update in either window must leave the pending request and callback intact.
+    for (const client of [app, page]) {
+      await client.evaluate(() => navigator.serviceWorker.dispatchEvent(new Event('controllerchange')));
+    }
     assert.equal(await page.$('[data-create-account]'), null);
     await finish(cancelled, await callbackResult(cancelled, 'cancelled'), false);
     await finish(await start(), 'added', false);
