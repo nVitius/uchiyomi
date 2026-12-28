@@ -11,7 +11,7 @@ Thanks for your interest. Bug reports, feature ideas, and pull requests are all 
 
 ## Cross-platform development
 Keep shared UI and business logic in `web/`. Check for capabilities in the UI and isolate platform-specific
-code in thin adapters. Use versioned bridge contracts that a future Android client can also implement.
+code in thin adapters. Use versioned bridge contracts that any future native client can implement.
 Keep browsers, PWAs and older clients working when a capability is absent.
 
 ## Run it locally
