@@ -10,9 +10,10 @@ Thanks for your interest. Bug reports, feature ideas, and pull requests are all 
   CommonJS plugin mounted at `/sources`; the contract is in `bff/src/lib/sources/loader.ts`.
 
 ## Cross-platform development
-Keep shared UI and business logic in `web/`. Check for capabilities in the UI and isolate platform-specific
-code in thin adapters. Use versioned bridge contracts that any future native client can implement.
-Keep browsers, PWAs and older clients working when a capability is absent.
+Keep UI and business logic shared in `web/`. Avoid platform-specific UI elements whenever possible.
+Reuse the same components across clients and adapt their behavior through capability detection.
+Isolate platform-specific code in thin adapters. Use versioned bridge contracts that any future native
+client can implement.
 
 ## Run it locally
 ```bash
