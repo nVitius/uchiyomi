@@ -6,7 +6,7 @@ This experimental source beta integrates the SwiftUI/WKWebView client from [PR #
 
 ## Compatible server
 
-Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOTP), and a frontend/backend built together from this integration. External/SSO-only sign-in, URL subpaths, client certificates, native background downloads, native push and App Store distribution are outside this candidate.
+Requires iOS/iPadOS 17+, a trusted HTTPS origin, a server with hosted password sign-in (including TOTP), and matching web and server builds. External/SSO-only sign-in, URL subpaths, client certificates, native push and App Store distribution are outside this candidate.
 
 When the app asks you to sign in, check the server address below the Uchiyomi logo. Tap the address to choose another server, or tap **Sign in** to continue. iOS opens the selected HTTPS site in a system sign-in sheet, where Passwords can suggest credentials saved for the site. Complete any two-factor prompt, check the account shown under **Continue as**, and tap to return to the reader. An existing browser session can take you directly to the account confirmation. Cancelling returns you to the app's sign-in screen.
 
@@ -30,11 +30,11 @@ native_build="$(python3 ios/scripts/build-number.py)"
 UCHI_IOS_BUILD="$native_build" bash ios/scripts/build-linux.sh "/absolute/data/path/ios-candidate-$native_build"
 ```
 
-The script stages copies of the canonical App/Core sources as one Swift Package, resolves Xcode plist variables, copies the brand image and icon, and runs `xtool dev build -c release --ipa`. It does not modify the Xcode project, ask xtool to sign, use a hosted builder or publish anything. `prepare-xtool.py` refuses to replace an unowned output directory. Use a new build number and output path for each device candidate.
+The script stages copies of the app and widget as separate targets in one Swift package, resolves Xcode plist variables, copies the brand image and icon, and runs `xtool dev build -c release --ipa`. The Xcode project stays unchanged. Signing and publication are separate steps. `prepare-xtool.py` refuses to replace an unowned output directory. Use a new build number and output path for each device candidate.
 
 Outputs include the private IPA, `native-source.json` and `candidate.json`. The inspector checks ZIP paths, arm64 iOS Mach-O target, actual iOS SDK (27.1 or newer), application identity, networking policy and absence of personal provisioning/test bundles/bundled frontend. Its metadata deliberately leaves signature and physical-device verification false. Compilation/packaging success is not proof of correct iPhone runtime behavior.
 
-The Xcode project remains available for developers who have a Mac. Configure signing locally in ignored `ios/Local.xcconfig`; do not commit or transfer signing keys. The hosted workflow below uses the same Xcode project and macOS packaging script. The Linux/xtool build remains independent.
+For a local Xcode build, set the development team in the ignored `ios/Local.xcconfig`. The widget uses the app’s bundle identifier with `.DownloadWidget` appended. Set `UCHI_BUNDLE_IDENTIFIER` when running `ios/scripts/package.sh` to override the prefix for both targets. Keep signing keys and profiles out of Git.
 
 ## GitHub Actions candidates and optional releases
 
@@ -78,8 +78,8 @@ Import your locally built or Actions-generated IPA into AltStore Classic with Al
 
 1. Enter the compatible server's HTTPS origin and choose **Connect to server**.
 2. Sign in to UchiYomi. The wrapper does not store your password; each server has an isolated Keychain cookie jar and persistent WebKit data store.
-3. Download chapters using the existing offline controls. Wait for completion before disconnecting.
-4. Read from Downloads offline. Queued progress stays owned by the original account and is flushed in the foreground after reconnecting.
+3. Tap **Offline** on a series to save all chapters, or use **More → Choose chapters to save offline**. Wait for the chapters to queue before locking the screen.
+4. Reopen **Offline** to finish saving transferred files and start reading. Reading progress syncs with the same account when you reconnect.
 
 Safari/PWA downloads live in separate storage. An expired offline identity or sign-out requires online sign-in again. Removing the app or its website data can remove local downloads; the server remains the durable library copy.
 
@@ -98,6 +98,25 @@ The platform-independent `NavigationTransport` keeps routing and account checks 
 The navigation capability stays at version 2. The host checks the origin, main frame, document and session identities, revisions, action IDs and image dimensions before acknowledging a presentation. Web controls remain available until that acknowledgement and return on disconnect or reset. Browser and PWA navigation are unchanged. Physical Duo acceptance includes folding, rotation and safe-area checks.
 
 On a full launch or server selection, the app checks the manifest. Changed assets are staged separately, hash-checked, and activated atomically only after the complete inventory is verified again. Foreground resume does not replace the interface mid-chapter. A compatible previous generation remains available if downloading fails or the new interface cannot acknowledge startup. A reachable server declaring an incompatible protocol/schema cannot be used through a saved older frontend. That refusal is stored across cache instances and app restarts, blocks manual Restore too, and clears only after a validated compatible server manifest. Normal offline fallback remains available when no incompatibility has been recorded. Offline launch revalidates the saved inventory and hashes too.
+
+## Lock Screen download progress
+
+Use **Offline** on a series to save all available chapters, or **More → Choose chapters to save offline** for a selection. Keep the app open while it queues the chapters. You can then lock the screen or switch apps. [Force-quitting the app](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background%28withidentifier%3A%29) cancels unfinished transfers.
+
+- **Transferred** on the Lock Screen counts files received by iOS. Several can arrive at once, so bytes can increase before the first chapter finishes. Only counts and sizes appear there.
+- **Saved** on **Offline** counts chapters you can read. Reopen Uchiyomi to finish saving transferred files, even without a connection. Use **Pause**, **Resume** or **Cancel download** here. **Retry remaining** reuses complete files where possible.
+
+On iOS 26 and later, **Tracking downloads** uses [continued processing](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados) to sample the actual transfer counters about every five seconds while the app is in the background. iOS controls when the display updates. For CBZ and ZIP chapters the server provides exact sizes. With a mix of known and unknown sizes, each chapter gets equal weight and unknown sizes count on completion.
+
+On older versions, or if the scheduler declines, **Uchiyomi downloads** updates when iOS reports progress. After 90 seconds without a new reading, the activity shows the time of the last update. Dismissing tracking or disabling Live Activities leaves transfers running. Keep **DownloadWidget** when installing through AltStore to see the activity.
+
+### How the reader receives chapters
+
+Both the wrapper and the server need background download support. The wrapper advertises `uchiyomiNative.offlineTransfers` version 1 at the profile's local origin. Browsers and wrappers without this capability keep their foreground queue. If the server lacks the transfer endpoint, the queue can switch to foreground downloads before the first handoff. Automatic favorites sync also stays in the foreground.
+
+Each selected chapter has its own [server grant](api.md#offline-downloads) and a transfer ID scoped to the server and reader account. With `batchStatus` enabled, the reader checks up to 128 IDs at once. It can check accepted transfers individually when a batch check fails. iOS holds a temporary file until the reader commits the pages to its existing offline library. Removing a server cancels its transfers and clears its temporary files.
+
+For device testing, add `UCHI_TRACKING_DIAGNOSTICS` to the app's Swift compilation conditions to save the latest tracking event in `Library/Caches/download-tracking.json`. The file contains timing, app state and aggregate transfer counts. An `expired` event means iOS ended tracking or the user dismissed it. Check the failed chapter count separately. This diagnostic is off by default.
 
 ## Native privacy and uploads
 
@@ -129,6 +148,7 @@ Record the IPA checksum, build number and effective signing identity with these 
 - Disable connectivity, force-quit and cold-launch. Read both chapters, change position, restart the app and reboot the phone; verify pages and position remain.
 - Reconnect and verify progress reaches the same server account. Interrupt/retry a download and image-chapter upload; completed data must remain intact.
 - Switch between two accounts on one server, including private content and age restrictions. Delayed old-account requests must not display or modify the replacement account. Repeat with two servers whose chapter IDs overlap.
+- Queue several chapters, lock the phone, and return to **Offline**. Verify that the saved count catches up and each page opens in Airplane Mode. Repeat with Live Activities turned off, then test pause, resume, cancellation and retry.
 - Test rotation, background/foreground, external links and public share URLs.
 - Install a higher-numbered candidate **in place**, without uninstalling. Keep downloaded pages, server profiles, session and a distinct unsynced offline position.
 - Exercise a frontend update, failed/interrupted preparation and recovery; downloaded chapters and owner-scoped outbox remain. An older protocol-1 UI must never become the fallback.
