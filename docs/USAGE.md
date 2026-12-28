@@ -3959,8 +3959,8 @@ In **Profile → Account** (`/profile/?tab=Account`; every user has this):
   the same password-enabled account, even if you usually open a profile from home.
   Give the passkey a name, confirm your password and any second factor, then select **Create a passkey**.
   Follow the prompt on your device. If you cancel, use a fresh two-factor code on your next attempt.
-  You can add more than one passkey. In a browser, the list shows when you added each key and last used it.
-  **Remove** asks for the same confirmation and stops that key from signing in. You can also delete the
+  You can add more than one passkey. The list shows when you added each key and last used it.
+  In a browser, **Remove** asks for the same confirmation and stops that key from signing in. You can also delete the
   saved copy from your password manager. Revoke any sessions on a lost device under **Active sessions**.
   Changing your own password keeps your passkeys. A password reset by an admin or profile manager, or
   removal of the account password, revokes all of them.

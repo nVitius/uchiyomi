@@ -464,7 +464,7 @@ test('passkeys', { skip: !dsn }, async (t) => {
       const foreign = await app.inject({ method: 'POST', url: '/auth/passkeys/mobile/start', payload: {},
         headers: { origin: 'https://other.example.test', authorization: 'Bearer ' + phone.bearer }, cookies: phone.cookies });
       refused(foreign, 'forbidden');
-      assert.deepEqual(ok(await eligibility(phone)), { eligible: true });
+      assert.deepEqual(ok(await eligibility(phone)), { eligible: true, passkeys: [] });
       const request = await start(phone);
       const row = await one('SELECT * FROM mobile_passkey_requests WHERE user_id=$1', [me.id]);
       assert.equal(row.origin, origin);
@@ -495,6 +495,29 @@ test('passkeys', { skip: !dsn }, async (t) => {
       refused(await post('mobile/start', {}, phone), 'credential_required');
     });
 
+    await t.test('the reader sees only its own passkey names and dates, without management access', async () => {
+      const me = await account(), other = await account(), phone = await reader(me);
+      await enroll(other);
+      const key = await enroll(me);
+      ok(await login(key));
+      const [record] = await list(me);
+      assert.ok(Date.parse(record.lastUsedAt));
+      await enroll(me);
+      await q("UPDATE passkeys SET rp_id = 'previous.example.test' WHERE user_id = $1 AND id <> $2", [me.id, record.id]);
+      const response = await eligibility(phone);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.deepEqual(ok(response), {
+        eligible: true, passkeys: [{ name: 'Laptop', createdAt: record.createdAt, lastUsedAt: record.lastUsedAt }],
+      });
+      refused(await app.inject({ url: '/auth/passkeys', headers: { authorization: 'Bearer ' + phone.bearer },
+        cookies: phone.cookies }), 'credential_required');
+      refused(await post('remove', { password, id: record.id }, phone), 'credential_required');
+      ok(await post('remove', { password, id: record.id }, me));
+      assert.deepEqual(ok(await eligibility(phone)), { eligible: true, passkeys: [] });
+      await revokeRefreshToken(phone.cookies.yomi_rt);
+      refused(await eligibility(phone), 'credential_required');
+    });
+
     await t.test('fresh password and factor required, one enrollment and one result across refresh rotation', async () => {
       const me = await account(), phone = await reader(me);
       const [code, spare] = await enable2fa(me.id);
@@ -516,6 +539,10 @@ test('passkeys', { skip: !dsn }, async (t) => {
       const finish = await post('mobile/finish', { request }, rotated);
       assert.deepEqual(ok(finish), { added: true });
       assert.deepEqual(cookies(finish), {});
+      const [saved] = await list(me);
+      assert.deepEqual(ok(await eligibility(rotated)), {
+        eligible: true, passkeys: [{ name: 'Reader', createdAt: saved.createdAt, lastUsedAt: null }],
+      });
       refused(await post('mobile/finish', { request }, rotated), 'invalid_request');
       refused(await login(pending[results.findIndex(r => r.statusCode === 200)].key), 'totp_required');
     });

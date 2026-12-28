@@ -143,11 +143,14 @@ async function managementSession(req: FastifyRequest, accepts: (via: string | nu
 }
 
 const readerCredential = (via: string | null) => via === 'mobile';
+type PasskeySummary = { name: string; createdAt: Date; lastUsedAt: Date | null };
 
 // Only the signed-in reader can start or finish a request. The browser must sign in independently.
 async function withReader(
   req: FastifyRequest, reply: FastifyReply,
-  run: (query: typeof q, session: LiveSession) => Promise<{ eligible: boolean } | { request: string } | { added: boolean } | Refusal>,
+  run: (query: typeof q, session: LiveSession) => Promise<
+    { eligible: boolean; passkeys: PasskeySummary[] } | { request: string } | { added: boolean } | Refusal
+  >,
 ) {
   const session = await managementSession(req, readerCredential);
   if (!session) return refuse(req, reply, ineligible);
@@ -248,8 +251,14 @@ export async function registerPasskeys(app: FastifyInstance, { origin, signedIn 
     return { passkeys };
   });
 
-  app.get('/mobile', { preHandler: guarded }, async (req, reply) =>
-    withReader(req, reply, async () => ({ eligible: true })));
+  app.get('/mobile', { preHandler: guarded }, async (req, reply) => withReader(req, reply, async (query, session) => {
+    // A reader can display its server's keys. Removal IDs stay in the browser management response.
+    const passkeys = await query<PasskeySummary>(
+      `SELECT name, created_at AS "createdAt", last_used_at AS "lastUsedAt"
+       FROM passkeys WHERE user_id = $1 AND rp_id = $2 ORDER BY created_at, id`, [session.userId, rpID],
+    );
+    return { eligible: true, passkeys };
+  }));
 
   app.post('/mobile/start', management, async (req, reply) => withReader(req, reply, async (query, session) => {
     const request = randomToken();

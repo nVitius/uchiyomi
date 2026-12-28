@@ -15,7 +15,13 @@ export function passkeysAvailable(config: AuthConfig | null | undefined): boolea
     && !!navigator.credentials?.get && !!navigator.credentials?.create;
 }
 
-export interface Passkey { id: string; name: string; createdAt: string; lastUsedAt: string | null }
+interface Passkey {
+  /** Only browser management sessions receive a removal ID. */
+  id?: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
 
 export interface PasskeySettings {
   key: string;
@@ -24,14 +30,16 @@ export interface PasskeySettings {
   hosted: ReturnType<typeof hostedEnrollment>;
 }
 
-/** Account has one Add action. Only a credentialed browser can list keys or show the form inline. */
+/** Account shares the list and Add action. Only a credentialed browser can manage keys inline. */
 export function passkeySettings(config: AuthConfig | undefined, owner: string): PasskeySettings | null {
   const hosted = hostedEnrollment(config, owner);
   if (hosted) return {
     key: `${hosted.origin}:${owner}`, owner, hosted,
     async load(signal) {
-      const { eligible } = await api<{ eligible: boolean }>('/auth/passkeys/mobile', { signal, expectedOwnerId: owner });
-      return eligible === true ? { passkeys: null } : null;
+      const { eligible, passkeys } = await api<{ eligible: boolean; passkeys?: Passkey[] }>(
+        '/auth/passkeys/mobile', { signal, expectedOwnerId: owner },
+      );
+      return eligible === true ? { passkeys: passkeys ?? null } : null;
     },
   };
   if (!passkeysAvailable(config)) return null;

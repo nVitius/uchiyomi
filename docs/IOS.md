@@ -22,11 +22,12 @@ the passkey prompt. You still confirm the account before returning to the reader
 3. Name the passkey, confirm your current password and enter a fresh authenticator or recovery code if
    two-factor authentication is on. A code you just used to sign in cannot be used again.
 4. Tap **Create a passkey** and follow the device prompt. The sheet closes and Account shows **Passkey added**.
-   Cancelling leaves the reader signed in. If setup expires, tap **Add passkey** to start again.
+   Your new key appears under **Passkeys** with its name, creation date and last use. Cancelling leaves
+   the reader signed in. If setup expires, tap **Add passkey** to start again.
 
 The action needs a compatible app build, updated reader and server, and a mobile session for a password-enabled
 account at the configured HTTPS address. The cached reader opens the site in the system browser and keeps its
-own session. No second app authorization is needed. To view or remove keys, or if the action is unavailable,
+own session. No second app authorization is needed. To remove a key, or if the action is unavailable,
 open the same HTTPS site in Safari and go to **Profile → Account → Passkeys**.
 
 The iOS app requires hosted sign-in to start a new session. If the server needs an update, tap **Try again** after updating it, or tap the server address to choose another server. An existing session can still open the reader, and downloaded chapters remain available during an offline session.
@@ -164,9 +165,9 @@ Run the existing web authentication/native/offline regression tests and BFF stat
 Record the IPA checksum, build number and effective signing identity with these results:
 
 - From **Profile → Account**, add a passkey with Apple Passwords. Check the selected host, the automatic
-  return to Account, and that the reader kept its session and reading position. Repeat with an expired
-  browser login, a different browser account and a cancelled prompt. Confirm only the intended account
-  gained a key, then sign in with the new passkey.
+  return to Account, and that the reader kept its session and reading position. Verify the new key appears
+  immediately. Sign out, sign in with that key and check its last use. Repeat with an expired browser login,
+  a different browser account and a cancelled prompt. Confirm only the intended account gained a key.
 - Enroll a passkey in Safari. Sign out in both Safari and the app, then sign in through the app with Apple Passwords.
   Confirm the right account, reopen the app and check that the session persists. Remove the key in Safari and
   verify that a fresh sign-in requires another credential.
