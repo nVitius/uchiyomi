@@ -4,14 +4,41 @@ import {
 } from '@simplewebauthn/browser';
 import { api } from './api';
 import { ssoOnly, type AuthConfig } from './authConfig';
-import { usesNativeCache } from './native';
+import { hostedEnrollment } from './mobilePasskey';
+import { readerBridge } from './native';
 
-/** A cached app window uses the server's sign-in page in a separate system browser. */
+/** A reader uses the server's sign-in page in a separate system browser. */
 export function passkeysAvailable(config: AuthConfig | null | undefined): boolean {
-  return !!config?.passkeyOrigin && !config.desktop && !ssoOnly(config) && !usesNativeCache()
+  return !!config?.passkeyOrigin && !config.desktop && !ssoOnly(config) && !readerBridge()
     && typeof window !== 'undefined' && window.isSecureContext && window.location.protocol === 'https:'
     && window.location.origin === config.passkeyOrigin && browserSupportsWebAuthn()
     && !!navigator.credentials?.get && !!navigator.credentials?.create;
+}
+
+export interface Passkey { id: string; name: string; createdAt: string; lastUsedAt: string | null }
+
+export interface PasskeySettings {
+  key: string;
+  owner: string;
+  load: (signal: AbortSignal) => Promise<{ passkeys: Passkey[] | null } | null>;
+  hosted: ReturnType<typeof hostedEnrollment>;
+}
+
+/** Account has one Add action. Only a credentialed browser can list keys or show the form inline. */
+export function passkeySettings(config: AuthConfig | undefined, owner: string): PasskeySettings | null {
+  const hosted = hostedEnrollment(config, owner);
+  if (hosted) return {
+    key: `${hosted.origin}:${owner}`, owner, hosted,
+    async load(signal) {
+      const { eligible } = await api<{ eligible: boolean }>('/auth/passkeys/mobile', { signal, expectedOwnerId: owner });
+      return eligible === true ? { passkeys: null } : null;
+    },
+  };
+  if (!passkeysAvailable(config)) return null;
+  return {
+    key: `browser:${owner}`, owner, hosted: null,
+    load: signal => api<{ passkeys: Passkey[] }>('/auth/passkeys', { signal, expectedOwnerId: owner }),
+  };
 }
 
 export function passkeyCancelled(error: unknown): boolean {

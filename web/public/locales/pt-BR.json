@@ -2,7 +2,7 @@
   "_meta": {
     "language": "pt-BR",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4988
+    "strings": 4987
   },
   "AniList manga URL or ID": "URL ou ID do mangá no AniList",
   "Could not load the AniList link.": "Não foi possível carregar o vínculo do AniList.",
@@ -4904,7 +4904,7 @@
   "Sign in again to confirm your identity.": "Entre novamente para confirmar sua identidade.",
   "Sign in with a passkey": "Entrar com uma chave de acesso",
   "Passkeys": "Chaves de acesso",
-  "Use a passkey to sign in without typing your password. You can still use your password.": "Use uma chave de acesso para entrar sem digitar a senha. Você ainda pode usar sua senha.",
+  "Sign in without typing your password.": "Entre sem digitar sua senha.",
   "Your account is ready": "Sua conta está pronta",
   "Sign in next time with your face, fingerprint or device PIN. You can still use your password.": "Na próxima vez, entre com o reconhecimento facial, a impressão digital ou o PIN do dispositivo. Você ainda pode usar sua senha.",
   "You can add a passkey later in Profile → Account.": "Você pode adicionar uma chave de acesso mais tarde em Perfil → Conta.",
@@ -4912,7 +4912,6 @@
   "Passkey name": "Nome da chave de acesso",
   "Create a passkey": "Criar uma chave de acesso",
   "Add passkey": "Adicionar chave de acesso",
-  "Confirm your password on {server} to add a passkey.": "Confirme sua senha em {server} para adicionar uma chave de acesso.",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "Não foi possível confirmar a configuração da chave de acesso. Confira suas chaves de acesso em um navegador.",
   "Sign in with the account you use in the app.": "Entre com a conta que você usa no aplicativo.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "Você está usando outra conta neste navegador. Entre com a conta que você usa no aplicativo.",

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "ru",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4988
+    "strings": 4987
   },
   "AniList manga URL or ID": "URL или ID манги на AniList",
   "Could not load the AniList link.": "Не удалось загрузить привязку к AniList.",
@@ -4904,7 +4904,7 @@
   "Sign in again to confirm your identity.": "Войдите снова, чтобы подтвердить свою личность.",
   "Sign in with a passkey": "Войти с ключом доступа",
   "Passkeys": "Ключи доступа",
-  "Use a passkey to sign in without typing your password. You can still use your password.": "С ключом доступа можно войти без ввода пароля. Вход по паролю по-прежнему доступен.",
+  "Sign in without typing your password.": "Вход без ввода пароля.",
   "Your account is ready": "Ваш аккаунт готов",
   "Sign in next time with your face, fingerprint or device PIN. You can still use your password.": "В следующий раз войдите с помощью распознавания лица, отпечатка пальца или ПИН-кода устройства. Вход по паролю по-прежнему доступен.",
   "You can add a passkey later in Profile → Account.": "Ключ доступа можно добавить позже в разделе «Профиль → Аккаунт».",
@@ -4912,7 +4912,6 @@
   "Passkey name": "Название ключа доступа",
   "Create a passkey": "Создать ключ доступа",
   "Add passkey": "Добавить ключ доступа",
-  "Confirm your password on {server} to add a passkey.": "Чтобы добавить ключ доступа, подтвердите пароль на сервере {server}.",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "Не удалось подтвердить создание ключа доступа. Проверьте список ключей в браузере.",
   "Sign in with the account you use in the app.": "Войдите в аккаунт, который используете в приложении.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "В этом браузере вы вошли в другой аккаунт. Войдите в аккаунт, который используете в приложении.",

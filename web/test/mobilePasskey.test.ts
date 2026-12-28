@@ -1,27 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setCurrentUser } from '../lib/api';
-import {
-  enrollMobilePasskey, mobilePasskeyCallback, mobilePasskeyOrigin, mobilePasskeyRequest,
-} from '../lib/mobilePasskey';
+import { hostedEnrollment, mobilePasskeyCallback, mobilePasskeyRequest } from '../lib/mobilePasskey';
 
 const origin = 'https://reader.example:8443';
 const request = 'r'.repeat(43), state = 's'.repeat(43);
 const host = { platform: 'ios', protocolVersion: 2, serverOrigin: origin, passkeyEnrollment: { version: 1 } };
+const config = { passkeyOrigin: origin, mobilePasskey: true };
 const page = { uchiyomiNative: { ...host } };
 Object.defineProperty(globalThis, 'window', { configurable: true, value: page });
 
-test('the Account action requires an updated iOS wrapper and its exact configured HTTPS server', () => {
-  const config = { passkeyOrigin: origin, mobilePasskey: true };
-  assert.equal(mobilePasskeyOrigin(config), origin);
+test('the Account action requires matching reader and server capabilities at the exact configured HTTPS origin', () => {
+  assert.equal(hostedEnrollment(config, 'owner')?.origin, origin);
   for (const overrides of [{ mobilePasskey: false }, { mobilePasskey: undefined }, { desktop: true },
     { mode: 'oidc-only' as const }, { passkeyOrigin: 'https://reader.example' }]) {
-    assert.equal(mobilePasskeyOrigin({ ...config, ...overrides }), null);
+    assert.equal(hostedEnrollment({ ...config, ...overrides }, 'owner'), null);
   }
   for (const overrides of [{ platform: 'other' }, { protocolVersion: 1 }, { passkeyEnrollment: { version: 2 } },
     { serverOrigin: 'http://reader.example' }, { serverOrigin: origin + '/profile' }]) {
     page.uchiyomiNative = { ...host, ...overrides };
-    assert.equal(mobilePasskeyOrigin({ ...config, passkeyOrigin: page.uchiyomiNative.serverOrigin }), null);
+    assert.equal(hostedEnrollment({ ...config, passkeyOrigin: page.uchiyomiNative.serverOrigin }, 'owner'), null);
   }
   page.uchiyomiNative = { ...host };
 });
@@ -49,7 +47,10 @@ function accountButton() {
   return Object.assign(new EventTarget(), { isConnected: true, dataset: {} }) as HTMLButtonElement;
 }
 
-test('success needs both the callback and a saved passkey for this request, and cancellation consumes it', async (t) => {
+for (const platform of ['ios', 'android']) test(`${platform} bridge v1 requires callback and saved key, and consumes cancellation`, async (t) => {
+  page.uchiyomiNative = { ...host, platform };
+  const enrollment = hostedEnrollment(config, 'owner')!;
+  assert.deepEqual(enrollment.buttonProps, { 'data-uchiyomi-add-passkey': '' });
   setCurrentUser('owner');
   const button = accountButton();
   const calls: string[] = [];
@@ -71,7 +72,7 @@ test('success needs both the callback and a saved passkey for this request, and 
       button.dispatchEvent(new Event('uchiyomi:passkey-open'));
       button.dispatchEvent(new CustomEvent('uchiyomi:passkey-result', { detail }));
     }, { once: true });
-    assert.equal(await enrollMobilePasskey(button, 'owner', origin, new AbortController().signal), expected);
+    assert.equal(await enrollment.open(button, new AbortController().signal), expected);
     assert.deepEqual(calls.splice(0), ['/auth/passkeys/mobile/start', '/auth/passkeys/mobile/finish']);
     assert.equal(button.dataset.passkeyRequest, undefined);
   }
@@ -79,7 +80,7 @@ test('success needs both the callback and a saved passkey for this request, and 
 
 test('a retired document, account, server or action cannot accept a delayed sheet result', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ request }));
-  for (const change of ['owner', 'server', 'unmount', 'abort']) {
+  for (const change of ['owner', 'server', 'capability', 'unmount', 'abort']) {
     setCurrentUser('owner');
     page.uchiyomiNative = { ...host };
     const controller = new AbortController();
@@ -87,12 +88,28 @@ test('a retired document, account, server or action cannot accept a delayed shee
     button.addEventListener('uchiyomi:passkey-start', () => {
       if (change === 'owner') setCurrentUser('someone-else');
       if (change === 'server') page.uchiyomiNative.serverOrigin = 'https://other.example';
+      if (change === 'capability') page.uchiyomiNative.passkeyEnrollment = { version: 2 };
       if (change === 'unmount') Object.assign(button, { isConnected: false });
       if (change === 'abort') controller.abort();
       button.dispatchEvent(new CustomEvent('uchiyomi:passkey-result', { detail: 'added' }));
     });
-    assert.equal(await enrollMobilePasskey(button, 'owner', origin, controller.signal), null);
+    assert.equal(await hostedEnrollment(config, 'owner')!.open(button, controller.signal), null);
     assert.equal(button.dataset.passkeyRequest, undefined);
   }
-  assert.equal(fetch.mock.callCount(), 4, 'no finish request was sent in the replacement context');
+  assert.equal(fetch.mock.callCount(), 5, 'no finish request was sent in the replacement context');
+});
+
+test('a failed request reports an error only to the reader that opened it', async (t) => {
+  setCurrentUser('owner');
+  page.uchiyomiNative = { ...host, platform: 'android' };
+  const enrollment = hostedEnrollment(config, 'owner')!;
+  const open = () => enrollment.open(accountButton(), new AbortController().signal);
+  let switched = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (switched) page.uchiyomiNative.serverOrigin = 'https://other.example';
+    return Response.json({ error: 'locked' }, { status: 423 });
+  });
+  await assert.rejects(open(), { status: 423 });
+  switched = true;
+  assert.equal(await open(), null);
 });

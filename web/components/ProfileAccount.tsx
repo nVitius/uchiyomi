@@ -1,12 +1,11 @@
 'use client';
 import { FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, getCurrentUser } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { refusalBody, requestFailure } from '@/lib/refusals';
 import { useAuth } from '@/lib/auth';
 import { dayText, relativeTime } from '@/lib/format';
-import { createPasskey, passkeyCancelled, passkeysAvailable } from '@/lib/passkeys';
-import { enrollMobilePasskey, mobilePasskeyOrigin } from '@/lib/mobilePasskey';
+import { createPasskey, passkeyCancelled, passkeySettings, type Passkey, type PasskeySettings } from '@/lib/passkeys';
 import { deviceName, shownDeviceName } from '@/lib/device';
 import { readShownOnce, writeShownOnce } from '@/lib/shownOnce';
 import { Avatar } from '@/components/Avatar';
@@ -31,15 +30,14 @@ export function ProfileAccount() {
   // mode" in web/test/ssoOnly.test.ts fails.
   const { data: config, isFetched } = useAuthConfig();
   const { user, desktop, status } = useAuth();
-  const mobileOrigin = mobilePasskeyOrigin(config);
+  const settings = status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid')
+    ? passkeySettings(config, user.id) : null;
   return (
     <div className={SETTINGS_GRID}>
       <IdentitySection config={config} ready={isFetched} />
       {/* A member an admin let make profiles, and Uchiyomi Desktop's owner, who has no Members to make them in. */}
       {(user?.perms?.canManageProfiles || (desktop && user?.kind === 'desktop-owner')) && <ProfilesSection />}
-      {status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid') &&
-        (mobileOrigin ? <MobilePasskeysSection owner={user.id} origin={mobileOrigin} />
-          : passkeysAvailable(config) && <PasskeysSection owner={user.id} totpEnabled={!!user.totpEnabled} />)}
+      {settings && <PasskeysSection key={settings.key} settings={settings} totpEnabled={!!user?.totpEnabled} />}
       {!ssoOnly(config) && <TwoFactorSection />}
       <SessionsSection />
       <SignOutSection />
@@ -161,75 +159,52 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
 
 /* ================================= Passkeys ================================= */
 
-interface Passkey { id: string; name: string; createdAt: string; lastUsedAt: string | null }
-
-function MobilePasskeysSection({ owner, origin }: { owner: string; origin: string }) {
+function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings; totpEnabled: boolean }) {
+  const { owner, hosted } = settings;
   const toast = useToast();
+  const formId = useId();
+  const [action, setAction] = useState<'add' | Passkey | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), [owner, origin]);
+  useEffect(() => () => pending.current?.abort(), []);
   const { data, error, refetch } = useQuery({
-    queryKey: ['mobile-passkey', origin, owner], retry: false,
-    queryFn: ({ signal }) => api<{ eligible: boolean }>('/auth/passkeys/mobile', { expectedOwnerId: owner, signal }),
+    queryKey: ['passkeys', settings.key], retry: false,
+    queryFn: ({ signal }) => settings.load(signal),
   });
+  // A hybrid profile may be open from home without a credential.
   if (error instanceof ApiError && error.status === 403) return null;
-  if (!error && !data?.eligible) return null;
+  if (!error && !data) return null;
 
   const add = async (button: HTMLButtonElement) => {
+    if (!hosted) { setAction(action ? null : 'add'); return; }
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
     try {
-      const result = await enrollMobilePasskey(button, owner, origin, controller.signal);
+      const result = await hosted.open(button, controller.signal);
       if (result === 'added') toast(tr('Passkey added'), 'success');
       if (result === 'cancelled') toast(tr('Cancelled'));
       if (result === 'failed') toast(tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
     } catch (e) {
-      if (!controller.signal.aborted && getCurrentUser() === owner && button.isConnected) {
-        toast(requestFailure(e) || refusalText(e) || tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
-      }
+      toast(requestFailure(e) || refusalText(e) || tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
     } finally {
       pending.current = null;
       setBusy(false);
     }
   };
+
   return (
     <Section id="passkeys" title={tr('Passkeys')} icon={<IcKey width={18} height={18} />}
-      action={!error && <button type="button" className="btn-key" data-uchiyomi-add-passkey disabled={busy}
-        onClick={event => void add(event.currentTarget)}>{busy ? tr('Opening…') : tr('Add passkey')}</button>}>
+      action={data && <button type="button" className="btn-key" disabled={busy} data-prevent-update-reload={busy || undefined}
+        {...(hosted?.buttonProps ?? { 'aria-expanded': !!action, 'aria-controls': formId })}
+        onClick={event => void add(event.currentTarget)}>
+        {action ? tr('Cancel') : busy ? tr('Opening…') : tr('Add passkey')}
+      </button>}>
       {error ? <Row label={tr('Could not load these settings.')}>
         <button type="button" className="btn-key" onClick={() => void refetch()}>{tr('Try again')}</button>
-      </Row> : <p className="text-sm wrap-anywhere text-fog-400">
-        {tr('Confirm your password on {server} to add a passkey.', { server: `\u2068${new URL(origin).host}\u2069` })}
-      </p>}
-    </Section>
-  );
-}
-
-function PasskeysSection({ owner, totpEnabled }: { owner: string; totpEnabled: boolean }) {
-  const toast = useToast();
-  const formId = useId();
-  const [action, setAction] = useState<'add' | Passkey | null>(null);
-  const [busy, setBusy] = useState(false);
-  const { data, error, refetch } = useQuery({
-    queryKey: ['passkeys', owner], retry: false,
-    queryFn: ({ signal }) => api<{ passkeys: Passkey[] }>('/auth/passkeys', { signal, expectedOwnerId: owner }),
-  });
-  // A hybrid profile may be open from home without a credential. Only a credential
-  // session with a working password may view the list or start either action.
-  if (error instanceof ApiError && error.status === 403) return null;
-  if (!data && !error) return null;
-
-  return (
-    <Section id="passkeys" title={tr('Passkeys')} icon={<IcKey width={18} height={18} />}
-      description={tr('Use a passkey to sign in without typing your password. You can still use your password.')}
-      action={data && <button type="button" aria-expanded={!!action} aria-controls={formId} disabled={busy}
-        onClick={() => setAction(action ? null : 'add')} className="btn-key">{action ? tr('Cancel') : tr('Add')}</button>}>
-      {error && <Row label={tr('Could not load these settings.')}>
-        <button type="button" className="btn-key" onClick={() => void refetch()}>{tr('Try again')}</button>
-      </Row>}
-      {data?.passkeys.map((key) => (
+      </Row> : <Row label={tr('Sign in without typing your password.')} />}
+      {data?.passkeys?.map((key) => (
         <Row key={key.id} label={<bdi className="break-all">{key.name}</bdi>}
           help={<>{tr('Created {when}', { when: dayText(Date.parse(key.createdAt), true) })} · {key.lastUsedAt
             ? tr('last used {when}', { when: relativeTime(key.lastUsedAt) }) : tr('never used')}</>}>
@@ -246,7 +221,7 @@ function PasskeysSection({ owner, totpEnabled }: { owner: string; totpEnabled: b
   );
 }
 
-/** The hosted iOS page uses this same confirmation form and WebAuthn ceremony, with an additional account check. */
+/** The hosted page uses this same confirmation form and WebAuthn ceremony, with an additional account check. */
 export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy, onDone, mobileRequest, onRejected }: {
   formId?: string; owner: string; totpEnabled: boolean; action: 'add' | Passkey;
   busy: boolean; setBusy: (busy: boolean) => void; onDone: () => void;

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "de",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4988
+    "strings": 4987
   },
   "AniList manga URL or ID": "AniList-Manga-URL oder -ID",
   "Could not load the AniList link.": "Die AniList-Verknüpfung konnte nicht geladen werden.",
@@ -4904,7 +4904,7 @@
   "Sign in again to confirm your identity.": "Melde dich erneut an, um deine Identität zu bestätigen.",
   "Sign in with a passkey": "Mit Passkey anmelden",
   "Passkeys": "Passkeys",
-  "Use a passkey to sign in without typing your password. You can still use your password.": "Mit einem Passkey kannst du dich anmelden, ohne dein Passwort einzugeben. Du kannst dein Passwort weiterhin verwenden.",
+  "Sign in without typing your password.": "Melde dich an, ohne dein Passwort einzugeben.",
   "Your account is ready": "Dein Konto ist bereit",
   "Sign in next time with your face, fingerprint or device PIN. You can still use your password.": "Melde dich beim nächsten Mal per Gesichtserkennung, Fingerabdruck oder Geräte-PIN an. Du kannst dein Passwort weiterhin verwenden.",
   "You can add a passkey later in Profile → Account.": "Du kannst später unter Profil → Konto einen Passkey hinzufügen.",
@@ -4912,7 +4912,6 @@
   "Passkey name": "Name des Passkeys",
   "Create a passkey": "Passkey erstellen",
   "Add passkey": "Passkey hinzufügen",
-  "Confirm your password on {server} to add a passkey.": "Bestätige dein Passwort auf {server}, um einen Passkey hinzuzufügen.",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "Die Einrichtung des Passkeys konnte nicht bestätigt werden. Prüfe deine Passkeys im Browser.",
   "Sign in with the account you use in the app.": "Melde dich mit dem Konto an, das du in der App verwendest.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "In diesem Browser bist du mit einem anderen Konto angemeldet. Melde dich mit dem Konto an, das du in der App verwendest.",

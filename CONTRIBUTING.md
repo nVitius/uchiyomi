@@ -9,6 +9,11 @@ Thanks for your interest. Bug reports, feature ideas, and pull requests are all 
 - Site-specific source adapters are deliberately **not** in this repo. The loader registers any compiled
   CommonJS plugin mounted at `/sources`; the contract is in `bff/src/lib/sources/loader.ts`.
 
+## Cross-platform development
+Keep shared UI and business logic in `web/`. Check for capabilities in the UI and isolate platform-specific
+code in thin adapters. Use versioned bridge contracts that a future Android client can also implement.
+Keep browsers, PWAs and older clients working when a capability is absent.
+
 ## Run it locally
 ```bash
 cp .env.example .env      # point LIBRARY_PATH at your manga
