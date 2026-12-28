@@ -91,7 +91,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [path]);
   // After enrollment or dismissal, resume the original destination (including explicit mobile approval).
   if (signupPasskey) return <SignupPasskey {...signupPasskey} />;
-  if (path === '/mobile-sign-in' || path === '/mobile-sign-in/') return <>{children}</>;
+  if (/^\/mobile-(sign-in|passkey)\/?$/.test(path)) return <>{children}</>;
   return <><HostNavigation /><AppShellContent>{children}</AppShellContent></>;
 }
 

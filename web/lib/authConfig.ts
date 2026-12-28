@@ -13,6 +13,7 @@ export interface AuthConfig {
   serverName?: string;
   allowRegistration?: boolean;
   mobileSignIn?: boolean;
+  mobilePasskey?: boolean;
   /** The one HTTPS origin where this server accepts WebAuthn, absent when disabled. */
   passkeyOrigin?: string;
   oidc?: { enabled: boolean; name: string };

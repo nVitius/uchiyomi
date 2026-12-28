@@ -119,6 +119,8 @@ test('every hidden route is a real route of the server build', async () => {
 // Desktop has no public HTTPS origin. These endpoints must be absent, even after restoring a server backup.
 const PASSKEYS = [
   'GET /auth/passkeys', 'POST /auth/passkeys/remove',
+  'GET /auth/passkeys/mobile', 'POST /auth/passkeys/mobile/start',
+  'POST /auth/passkeys/mobile/check', 'POST /auth/passkeys/mobile/finish',
   'POST /auth/passkeys/register/options', 'POST /auth/passkeys/register/verify',
   'POST /auth/passkeys/login/options', 'POST /auth/passkeys/login/verify', 'POST /auth/passkeys/login/code',
 ];

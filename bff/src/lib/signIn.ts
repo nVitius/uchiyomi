@@ -43,6 +43,7 @@ export async function resetMemberPassword(id: string, password: string | null): 
                     WHERE id = $1`, [id]);
     }
     await query('DELETE FROM passkey_challenges WHERE user_id = $1', [id]);
+    await query('DELETE FROM mobile_passkey_requests WHERE user_id = $1', [id]);
     await query('DELETE FROM passkeys WHERE user_id = $1', [id]);
   });
 }

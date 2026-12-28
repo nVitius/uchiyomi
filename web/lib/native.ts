@@ -5,6 +5,7 @@ export interface NativeHost {
   serverOrigin: string;
   ready?: () => void;
   serverSignIn?: { version: 1; hostedOnly?: boolean };
+  passkeyEnrollment?: { version: 1 };
   offlineTransfers?: { version: 1; batchStatus?: boolean };
   appActions?: { version: 1; request: (action: NativeAppAction | 'controls-ready' | 'controls-unavailable') => void };
 }
