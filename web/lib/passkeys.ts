@@ -29,7 +29,7 @@ export async function requestPasskey(signal: AbortSignal, useBrowserAutofill: bo
   return startAuthentication({ optionsJSON, useBrowserAutofill, overrideGetOptions: (options) => ({ ...options, signal }) });
 }
 
-export async function createPasskey(expectedOwnerId: string, name: string, proof: { password: string; code?: string }, signal: AbortSignal) {
+export async function createPasskey(expectedOwnerId: string, name: string, proof: { password: string; code?: string; mobileRequest?: string }, signal: AbortSignal) {
   const optionsJSON = await api<PublicKeyCredentialCreationOptionsJSON>('/auth/passkeys/register/options', {
     json: proof, expectedOwnerId, signal,
   });

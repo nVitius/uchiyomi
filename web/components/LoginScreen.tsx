@@ -36,10 +36,11 @@ const ssoError = (reason: string): string => {
   }
 };
 
-export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly = false }: {
+export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly = false, enrollmentConfig }: {
   beforeProviderSignIn?: () => boolean;
   cancelHref?: string;
   credentialsOnly?: boolean;
+  enrollmentConfig?: AuthConfig;
 } = {}) {
   const { login, loginWithPasskey, firstRunSetup, register, signedOutWhy, resumeProfile, pickProfile } = useAuth();
   const [nativeServers, setNativeServers] = useState(false);
@@ -71,6 +72,13 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   const err = !!errMsg;
   // First-run detection: if the server has no users yet, show a create-admin form instead of login.
   useEffect(() => {
+    // Enrollment is for an existing password-enabled account. Stay on this server and keep the
+    // request in the URL fragment across sign-in. Never offer setup, registration or local profiles.
+    if (enrollmentConfig) {
+      setConfig(enrollmentConfig);
+      setMode('login');
+      return;
+    }
     (async () => {
       // ⚠️ A 404 here is Uchiyomi Desktop (it has no first-run setup route): stay on the spinner until
       // /auth/config has said so, rather than flash a sign-in form nobody can use. Any other failure still
@@ -114,7 +122,7 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
       void loadRing();
       void api<{ content: typeof ring }>('/auth/pick').then((r) => setReaders(r.content ?? []), () => {});
     }
-  }, [credentialsOnly]);
+  }, [credentialsOnly, enrollmentConfig]);
 
   const showPasskey = mode === 'login' && !needTotp && passkeysAvailable(config);
   const prompt = useRef<AbortController | null>(null);
@@ -254,7 +262,8 @@ export function LoginScreen({ beforeProviderSignIn, cancelHref, credentialsOnly 
   const labelCls = 'mb-2 block text-xs font-medium uppercase tracking-wider text-fog-500';
 
   return (
-    <LoginFrame subtitle={mode === 'setup' ? tr('Welcome — create your admin account.') : tr('Your library, your way.')}>
+    <LoginFrame subtitle={enrollmentConfig ? tr('Sign in with the account you use in the app.')
+      : mode === 'setup' ? tr('Welcome — create your admin account.') : tr('Your library, your way.')}>
         {mode === 'desktop' && (
           <div className="glass grad-border rounded-3xl p-6 text-center shadow-lift">
             <p className="text-sm text-fog-100">{tr('This library opens in the Uchiyomi app on this computer.')}</p>

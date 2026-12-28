@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { q, tx } from './db';
-import { browserCredential, issueRefreshToken, liveBrowserSession, type LiveSession } from './auth';
+import { browserCredential, issueRefreshToken, liveCredentialSession, type LiveSession } from './auth';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
 
@@ -42,7 +42,7 @@ export async function exchangeMobileSignIn(code: string, verifier: string, devic
     // A wrong verifier leaves the grant usable; only one of two correct exchanges can consume it.
     const spent = await query('DELETE FROM mobile_sign_in_grants WHERE code_hash = $1 AND expires_at > clock_timestamp() RETURNING code_hash', [codeHash]);
     if (!account || !spent.length) return null;
-    if (!await liveBrowserSession(query, grant.user_id, grant.session_id)) return null;
+    if (!await liveCredentialSession(query, grant.user_id, grant.session_id, browserCredential)) return null;
     const token = await issueRefreshToken(grant.user_id, { ...device, via: 'mobile' }, query);
     return { token, userId: grant.user_id };
   });

@@ -1163,6 +1163,8 @@ GET    /auth/config               POST   /auth/login
 POST   /auth/mobile/authorize     POST   /auth/mobile/exchange
 GET    /auth/passkeys                     POST   /auth/passkeys/remove
 POST   /auth/passkeys/register/options    POST   /auth/passkeys/register/verify
+GET    /auth/passkeys/mobile              POST   /auth/passkeys/mobile/start
+POST   /auth/passkeys/mobile/check        POST   /auth/passkeys/mobile/finish
 POST   /auth/passkeys/login/options       POST   /auth/passkeys/login/verify
 POST   /auth/passkeys/login/code
 POST   /auth/register             POST   /auth/refresh
@@ -1197,6 +1199,22 @@ These routes are absent on Desktop, in SSO-only mode (including rescue) and with
   to revoke one. The code is required when two-factor authentication is on.
 - Each POST allows ten attempts per address in five minutes, except login options (60 for AutoFill).
   Both registration and authentication require user verification. Passkey sessions can approve a mobile sign-in.
+
+**Adding a passkey from iOS.** A server advertising `mobilePasskey: true` supports a separate enrollment sheet.
+Each API call needs the caller's access JWT and matching live refresh cookie. The reader and the browser keep
+their own sessions throughout.
+
+1. The reader checks `GET /auth/passkeys/mobile` for eligibility and posts `{}` to `/auth/passkeys/mobile/start`
+   on a tap. The opaque `request` expires after ten minutes or with the issuing mobile session, whichever comes first.
+2. The app opens `/mobile-passkey/#state=…&request=…` at the selected HTTPS origin. The browser signs in if
+   needed and posts `{request}` to `/auth/passkeys/mobile/check`. On **403** `wrong_account`, ask the user to
+   sign in with the matching account in the browser. The request cannot sign anyone in.
+3. The browser adds `mobileRequest: request` to the normal passkey registration options request, including the
+   password and any required second factor. Verification checks the reader again and records completion with
+   the new credential. A **400** `invalid_request` means setup must start over from the app.
+4. The fixed `com.uchiyomi.reader:/mobile-passkey` callback carries only `state`, `iss` and `result`.
+   After the sheet closes, the original reader posts `{request}` to `/auth/passkeys/mobile/finish` once,
+   including on cancellation. This cancels unfinished requests. Only `{added: true}` confirms success.
 
 When `GET /auth/config` advertises `mobileSignIn: true`, the iOS app can open the server's
 `/mobile-sign-in/` page. After the user confirms the account, the page posts its state and S256

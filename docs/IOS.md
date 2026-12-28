@@ -11,9 +11,23 @@ Requires iOS/iPadOS 17+, a trusted HTTPS origin, password sign-in (including TOT
 When the app asks you to sign in, check the server address below the Uchiyomi logo. Tap the address to choose another server, or tap **Sign in** to continue. iOS opens the selected HTTPS site in a system sign-in sheet, where Passwords can suggest credentials saved for the site. Complete any two-factor prompt, check the account shown under **Continue as**, and tap to return to the reader. An existing browser session can take you directly to the account confirmation. Cancelling returns you to the app's sign-in screen.
 
 If you create an account in the sign-in sheet, you can choose **Create a passkey** or **Not now** after sign-up.
-To add a passkey later, open the server's exact HTTPS address in Safari and go to **Profile → Account → Passkeys**.
 In the app, tap **Sign in** and choose **Sign in with a passkey** on that same site. The system sheet handles
-the passkey prompt. You still confirm the account before returning to the reader. Manage keys in the browser.
+the passkey prompt. You still confirm the account before returning to the reader.
+
+### Add a passkey while signed in
+
+1. Open **Profile → Account → Passkeys** and tap **Add passkey**. Check the server address on the iOS sheet.
+2. If asked, sign in to the same account you use in the reader. If the sheet shows a different account,
+   choose **Sign in with another account**. This changes the browser session only.
+3. Name the passkey, confirm your current password and enter a fresh authenticator or recovery code if
+   two-factor authentication is on. A code you just used to sign in cannot be used again.
+4. Tap **Create a passkey** and follow the device prompt. The sheet closes and Account shows **Passkey added**.
+   Cancelling leaves the reader signed in. If setup expires, tap **Add passkey** to start again.
+
+The action needs a compatible app build, updated reader and server, and a mobile session for a password-enabled
+account at the configured HTTPS address. The cached reader opens the site in the system browser and keeps its
+own session. No second app authorization is needed. To view or remove keys, or if the action is unavailable,
+open the same HTTPS site in Safari and go to **Profile → Account → Passkeys**.
 
 The iOS app requires hosted sign-in to start a new session. If the server needs an update, tap **Try again** after updating it, or tap the server address to choose another server. An existing session can still open the reader, and downloaded chapters remain available during an offline session.
 
@@ -130,6 +144,10 @@ Run the existing web authentication/native/offline regression tests and BFF stat
 
 Record the IPA checksum, build number and effective signing identity with these results:
 
+- From **Profile → Account**, add a passkey with Apple Passwords. Check the selected host, the automatic
+  return to Account, and that the reader kept its session and reading position. Repeat with an expired
+  browser login, a different browser account and a cancelled prompt. Confirm only the intended account
+  gained a key, then sign in with the new passkey.
 - Enroll a passkey in Safari. Sign out in both Safari and the app, then sign in through the app with Apple Passwords.
   Confirm the right account, reopen the app and check that the session persists. Remove the key in Safari and
   verify that a fresh sign-in requires another credential.

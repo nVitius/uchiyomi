@@ -3957,6 +3957,9 @@ In **Profile → Account** (`/profile/?tab=Account`; every user has this):
   password-enabled account there, even if you usually open a profile from home. Select **Add**, give your
   passkey a name, confirm your password and any second factor, then select **Create a passkey**. Follow the
   prompt on your device. If you cancel, use a fresh two-factor code on your next attempt.
+  In the **iPhone or iPad app**, tap **Add passkey** in this section. The system sheet opens your server.
+  If asked, sign in there with the same account as the reader. After setup, the sheet closes and the app
+  confirms the new passkey. Your reader session stays open. [iOS steps and requirements](IOS.md#add-a-passkey-while-signed-in)
   You can add more than one passkey. The list shows when you added each key and last used it.
   **Remove** asks for the same confirmation and stops that key from signing in. You can also delete the
   saved copy from your password manager. Revoke any sessions on a lost device under **Active sessions**.

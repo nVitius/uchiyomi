@@ -161,14 +161,16 @@ export type SessionVia = 'password' | 'passkey' | 'oidc' | 'desktop' | 'mobile' 
 export const browserCredential = (via: string | null) =>
   via === null || via === 'password' || via === 'passkey' || via === 'oidc' || via === 'setup' || via === 'register';
 
-// Call with the account locked. The browser may have refreshed while a sign-in or enrollment was
+// Call with the account locked. The client may have refreshed while a sign-in or enrollment was
 // being verified. Follow its stable session ID and exclude concurrent revocation until commit.
-export async function liveBrowserSession(query: typeof q, userId: string, sessionId: string): Promise<boolean> {
+export async function liveCredentialSession(
+  query: typeof q, userId: string, sessionId: string, accepts: (via: string | null) => boolean,
+): Promise<boolean> {
   const [source] = await query<{ via: string | null }>(
     `SELECT via FROM refresh_tokens WHERE COALESCE(session_id, id) = $1 AND user_id = $2
        AND revoked_at IS NULL AND expires_at > clock_timestamp() FOR SHARE`, [sessionId, userId],
   );
-  return !!source && browserCredential(source.via);
+  return !!source && accepts(source.via);
 }
 
 /** A session entered without a credential: held to the local network. A row from before the column (null) had one. */

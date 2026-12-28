@@ -7,8 +7,8 @@ import {
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
-  authenticate, browserCredential, liveBrowserSession, REFRESH_COOKIE, requireCredentialSession,
-  resetFailedLogins, userIdOf, validateRefreshToken,
+  authenticate, browserCredential, liveCredentialSession, REFRESH_COOKIE, requireCredentialSession,
+  resetFailedLogins, userIdOf, validateRefreshToken, type LiveSession,
 } from '../lib/auth';
 import { logAudit } from '../lib/audit';
 import { one, q, tx } from '../lib/db';
@@ -27,6 +27,9 @@ export function passkeyOrigin(configured: string): string | null {
 }
 
 const proof = z.object({ password: z.string().min(1), code: z.string().max(32).optional() });
+const mobileRequest = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const requestBody = z.object({ request: mobileRequest });
+const registrationProof = proof.extend({ mobileRequest: mobileRequest.optional() });
 const credentialId = z.string().max(1364).regex(/^[A-Za-z0-9_-]+$/);
 const credential = z.object({
   id: credentialId, rawId: credentialId, type: z.literal('public-key'),
@@ -55,6 +58,8 @@ const removal = proof.extend({ id: z.uuid() });
 const invalid: Refusal = { status: 401, body: { error: 'invalid_credentials' } };
 const invalidKey: Refusal = { status: 400, body: { error: 'invalid_passkey' } };
 const ineligible: Refusal = { status: 403, body: { error: 'credential_required' } };
+const invalidRequest: Refusal = { status: 400, body: { error: 'invalid_request' } };
+const wrongAccount: Refusal = { status: 403, body: { error: 'wrong_account' } };
 
 type Account = FullUser & { passkey_handle: string };
 type Purpose = 'login' | 'register' | 'code';
@@ -63,6 +68,7 @@ interface Challenge {
   user_id: string | null;
   session_id: string | null;
   account_state: string | null;
+  mobile_request_hash: string | null;
 }
 interface PendingLogin {
   user_id: string;
@@ -87,15 +93,16 @@ const SECOND_FACTOR_SECONDS = 3 * 60;
 
 async function saveChallenge(
   query: typeof q, origin: string, purpose: Purpose,
-  data: { challenge?: string; user?: Account; sessionId?: string; passkeyId?: string },
+  data: { challenge?: string; user?: Account; sessionId?: string; passkeyId?: string; mobileRequestHash?: string },
 ) {
   const token = randomToken();
   const maxAge = purpose === 'code' ? SECOND_FACTOR_SECONDS : CHALLENGE_SECONDS;
   await query(
-    `INSERT INTO passkey_challenges (cookie_hash, origin, purpose, challenge, user_id, session_id, account_state, passkey_id, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9))`,
+    `INSERT INTO passkey_challenges
+       (cookie_hash, origin, purpose, challenge, user_id, session_id, account_state, passkey_id, mobile_request_hash, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))`,
     [sha256(token), origin, purpose, data.challenge, data.user?.id, data.sessionId,
-      data.user && accountState(data.user), data.passkeyId, maxAge],
+      data.user && accountState(data.user), data.passkeyId, data.mobileRequestHash, maxAge],
   );
   return (reply: FastifyReply) => reply.setCookie(cookie(purpose), token, { ...cookieOptions, maxAge });
 }
@@ -107,7 +114,8 @@ async function takeChallenge(req: FastifyRequest, reply: FastifyReply, origin: s
   reply.clearCookie(cookie(purpose), cookieOptions);
   return one<Challenge>(
     `DELETE FROM passkey_challenges WHERE cookie_hash = $1 AND origin = $2 AND purpose = $3
-       AND expires_at > clock_timestamp() RETURNING challenge, user_id, session_id, account_state`, [sha256(token), origin, purpose],
+       AND expires_at > clock_timestamp()
+       RETURNING challenge, user_id, session_id, account_state, mobile_request_hash`, [sha256(token), origin, purpose],
   );
 }
 
@@ -122,16 +130,47 @@ async function account(query: typeof q, id: string, sessionId?: string) {
     `SELECT ${USER_AUTH_COLS}, passkey_handle FROM users WHERE id = $1 AND ${eligible}
         FOR NO KEY UPDATE`, [id],
   );
-  if (sessionId && !await liveBrowserSession(query, id, sessionId)) return null;
+  if (sessionId && !await liveCredentialSession(query, id, sessionId, browserCredential)) return null;
   return user;
 }
 
-async function managementSession(req: FastifyRequest) {
+async function managementSession(req: FastifyRequest, accepts: (via: string | null) => boolean = browserCredential) {
   const token = req.cookies[REFRESH_COOKIE];
   if (!token || (req.user as { tokenScopes?: string[] }).tokenScopes) return null;
   const session = await validateRefreshToken(token);
-  if (!session || session.userId !== userIdOf(req) || !browserCredential(session.via)) return null;
+  if (!session || session.userId !== userIdOf(req) || !accepts(session.via)) return null;
   return session;
+}
+
+const readerCredential = (via: string | null) => via === 'mobile';
+
+// Only the signed-in reader can start or finish a request. The browser must sign in independently.
+async function withReader(
+  req: FastifyRequest, reply: FastifyReply,
+  run: (query: typeof q, session: LiveSession) => Promise<{ eligible: boolean } | { request: string } | { added: boolean } | Refusal>,
+) {
+  const session = await managementSession(req, readerCredential);
+  if (!session) return refuse(req, reply, ineligible);
+  const result = await tx(async (query) => {
+    const user = await account(query, session.userId);
+    if (!user || lockedRefusal(user) || !await liveCredentialSession(query, user.id, session.sessionId, readerCredential)) return ineligible;
+    return run(query, session);
+  });
+  return 'status' in result ? refuse(req, reply, result) : result;
+}
+
+// Call after locking the browser account. Keep the pending request and live reader session locked
+// until commit so cancellation, revocation and a second enrollment cannot race the insert.
+async function checkMobileRequest(query: typeof q, origin: string, hash: string, userId: string) {
+  const [request] = await query<{ user_id: string; session_id: string }>(
+    `SELECT user_id, session_id FROM mobile_passkey_requests
+       WHERE request_hash = $1 AND origin = $2 AND passkey_id IS NULL AND expires_at > clock_timestamp()
+       FOR UPDATE`, [hash, origin],
+  );
+  if (!request) return invalidRequest;
+  if (request.user_id !== userId) return wrongAccount;
+  if (!await liveCredentialSession(query, userId, request.session_id, readerCredential)) return invalidRequest;
+  return null;
 }
 
 async function confirm(req: FastifyRequest, user: Account, data: z.infer<typeof proof>, query: typeof q) {
@@ -148,7 +187,7 @@ function allowedOrigin(req: FastifyRequest, origin: string) {
     && (site === undefined || site === 'same-origin');
 }
 
-async function beginRegistration(query: typeof q, origin: string, user: Account, sessionId: string) {
+async function beginRegistration(query: typeof q, origin: string, user: Account, sessionId: string, mobileRequestHash?: string) {
   const rpID = new URL(origin).hostname;
   const excludeCredentials = await query<{ id: string; transports: string[] }>(
     'SELECT credential_id AS id, transports FROM passkeys WHERE user_id = $1 AND rp_id = $2', [user.id, rpID],
@@ -158,7 +197,7 @@ async function beginRegistration(query: typeof q, origin: string, user: Account,
     userDisplayName: user.display_name, attestationType: 'none', timeout: CHALLENGE_SECONDS * 1000, excludeCredentials,
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
-  const setCookie = await saveChallenge(query, origin, 'register', { challenge: options.challenge, user, sessionId });
+  const setCookie = await saveChallenge(query, origin, 'register', { challenge: options.challenge, user, sessionId, mobileRequestHash });
   return { options, setCookie };
 }
 
@@ -209,18 +248,67 @@ export async function registerPasskeys(app: FastifyInstance, { origin, signedIn 
     return { passkeys };
   });
 
-  app.post('/register/options', management, async (req, reply) => {
-    const body = proof.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: 'bad_request' });
+  app.get('/mobile', { preHandler: guarded }, async (req, reply) =>
+    withReader(req, reply, async () => ({ eligible: true })));
+
+  app.post('/mobile/start', management, async (req, reply) => withReader(req, reply, async (query, session) => {
+    const request = randomToken();
+    await query('DELETE FROM mobile_passkey_requests WHERE expires_at <= now()');
+    await query(
+      `INSERT INTO mobile_passkey_requests (request_hash, origin, user_id, session_id, expires_at)
+       VALUES ($1, $2, $3, $4, LEAST(now() + interval '10 minutes', $5::timestamptz))`,
+      [sha256(request), origin, session.userId, session.sessionId, session.expiresAt],
+    );
+    return { request };
+  }));
+
+  app.post('/mobile/check', management, async (req, reply) => {
+    const body = requestBody.safeParse(req.body);
+    if (!body.success) return refuse(req, reply, invalidRequest);
     const session = await managementSession(req);
     if (!session) return refuse(req, reply, ineligible);
+    const denied = await tx(async (query) => {
+      const user = await account(query, session.userId, session.sessionId);
+      if (!user) return ineligible;
+      return checkMobileRequest(query, origin, sha256(body.data.request), user.id);
+    });
+    return denied ? refuse(req, reply, denied) : { ok: true };
+  });
+
+  app.post('/mobile/finish', management, async (req, reply) => {
+    const body = requestBody.safeParse(req.body);
+    if (!body.success) return refuse(req, reply, invalidRequest);
+    return withReader(req, reply, async (query, session) => {
+      const [result] = await query<{ added: boolean }>(
+        `DELETE FROM mobile_passkey_requests WHERE request_hash = $1 AND origin = $2
+           AND user_id = $3 AND session_id = $4 AND expires_at > clock_timestamp()
+           RETURNING passkey_id IS NOT NULL AS added`,
+        [sha256(body.data.request), origin, session.userId, session.sessionId],
+      );
+      return result ?? invalidRequest;
+    });
+  });
+
+  app.post('/register/options', management, async (req, reply) => {
+    const body = registrationProof.safeParse(req.body);
+    if (!body.success) {
+      if (body.error.issues.some(issue => issue.path[0] === 'mobileRequest')) return refuse(req, reply, invalidRequest);
+      return reply.code(400).send({ error: 'bad_request' });
+    }
+    const session = await managementSession(req);
+    if (!session) return refuse(req, reply, ineligible);
+    const hash = body.data.mobileRequest && sha256(body.data.mobileRequest);
     await q('DELETE FROM passkey_challenges WHERE expires_at <= now()');
     const result = await tx(async (query) => {
       const user = await account(query, session.userId, session.sessionId);
       if (!user) return ineligible;
+      if (hash) {
+        const issue = await checkMobileRequest(query, origin, hash, user.id);
+        if (issue) return issue;
+      }
       const denied = await confirm(req, user, body.data, query);
       if (denied) return denied;
-      return beginRegistration(query, origin, user, session.sessionId);
+      return beginRegistration(query, origin, user, session.sessionId, hash);
     });
     if ('status' in result) return refuse(req, reply, result);
     result.setCookie(reply);
@@ -245,12 +333,19 @@ export async function registerPasskeys(app: FastifyInstance, { origin, signedIn 
       if (!user || pending.account_state !== accountState(user)) return ineligible;
       const locked = lockedRefusal(user);
       if (locked) return locked;
-      const created = await query(
+      const hash = pending.mobile_request_hash;
+      if (hash) {
+        const issue = await checkMobileRequest(query, origin, hash, user.id);
+        if (issue) return issue;
+      }
+      const [created] = await query<{ id: string }>(
         `INSERT INTO passkeys (user_id, rp_id, name, credential_id, public_key, counter, transports, device_type, backed_up)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (credential_id) DO NOTHING RETURNING id`,
         [user.id, rpID, name, key.id, Buffer.from(key.publicKey), key.counter, key.transports ?? [], credentialDeviceType, credentialBackedUp],
       );
-      return created.length ? null : { status: 409, body: { error: 'passkey_exists' } };
+      if (!created) return { status: 409, body: { error: 'passkey_exists' } };
+      if (hash) await query('UPDATE mobile_passkey_requests SET passkey_id = $2 WHERE request_hash = $1', [hash, created.id]);
+      return null;
     });
     if (denied) return refuse(req, reply, denied);
     await logAudit('passkey.add', { userId: session.userId, req });

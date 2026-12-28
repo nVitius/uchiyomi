@@ -126,17 +126,18 @@ test('passkeys', { skip: !dsn }, async (t) => {
     const bearer = app.jwt.sign({ sub: id, role });
     return { id, username, bearer, cookies: { yomi_rt: await issueRefreshToken(id, { via: 'password' }) } };
   }
-  let peer = 1;
+  let peer = 0;
+  const nextAddress = () => '192.168.1.' + (1 + peer++ % 250);
   const post = (path: string, payload: object, session: Session = {}) => app.inject({
-    url: '/auth/passkeys/' + path, method: 'POST', remoteAddress: '192.168.1.' + peer++, payload,
+    url: '/auth/passkeys/' + path, method: 'POST', remoteAddress: nextAddress(), payload,
     headers: { origin, 'user-agent': agent, ...(session.bearer ? { authorization: 'Bearer ' + session.bearer } : {}) },
     cookies: session.cookies,
   });
   const list = async (s: Session) => ok(await app.inject({
     url: '/auth/passkeys', headers: { authorization: 'Bearer ' + s.bearer }, cookies: s.cookies,
   })).passkeys;
-  const registration = async (s: Session, code?: string) => {
-    const r = await post('register/options', { password, code }, s);
+  const registration = async (s: Session, code?: string, mobileRequest?: string) => {
+    const r = await post('register/options', { password, code, mobileRequest }, s);
     const options = ok(r);
     return { options, key: credential(options.user.id), session: { ...s, cookies: { ...s.cookies, ...cookies(r) } } };
   };
@@ -172,6 +173,7 @@ test('passkeys', { skip: !dsn }, async (t) => {
       assert.equal(passkeyOrigin(url), null);
     }
     assert.equal(ok(await app.inject('/auth/config')).passkeyOrigin, origin);
+    assert.equal(ok(await app.inject('/auth/config')).mobilePasskey, true);
     for (const from of [undefined, 'https://' + rpID, 'https://other.example.test', 'null']) {
       const r = await app.inject({ method: 'POST', url: '/auth/passkeys/login/options', payload: {},
         headers: { host: rpID, ...(from ? { origin: from } : {}) } });
@@ -189,7 +191,8 @@ test('passkeys', { skip: !dsn }, async (t) => {
         const disabled = await mount();
         try {
           assert.equal(ok(await disabled.inject('/auth/config')).passkeyOrigin, undefined, mode);
-          for (const path of ['login/options', 'register/options']) {
+          assert.equal(ok(await disabled.inject('/auth/config')).mobilePasskey, undefined, mode);
+          for (const path of ['login/options', 'register/options', 'mobile/start']) {
             const r = await disabled.inject({ url: '/auth/passkeys/' + path, method: 'POST', headers: { origin: env.PUBLIC_ORIGIN }, payload: {} });
             assert.equal(r.statusCode, 404, mode + ': ' + r.body);
           }
@@ -208,7 +211,7 @@ test('passkeys', { skip: !dsn }, async (t) => {
     t.after(async () => { await setOpen(before.allow_registration); });
     const cookie = '__Host-uchiyomi-register';
     const signUp = async (headers: Record<string, string>, offerPasskey?: boolean) => {
-      const r = await app.inject({ method: 'POST', url: '/auth/register', remoteAddress: '192.168.1.' + peer++,
+      const r = await app.inject({ method: 'POST', url: '/auth/register', remoteAddress: nextAddress(),
         headers: { ...headers, 'user-agent': agent }, payload: { username: 'signup-' + random().slice(0, 12), password, offerPasskey } });
       if (r.statusCode === 200) ids.push(r.json().user.id);
       return r;
@@ -424,6 +427,115 @@ test('passkeys', { skip: !dsn }, async (t) => {
     assert.equal(mobile?.via, 'mobile');
     assert.equal(mobile?.userId, me.id);
     refused(await exchange(codeVerifier), 'invalid_grant');
+  });
+
+  await t.test('enrollment from a signed-in reader', async (t) => {
+    const reader = async (user: Awaited<ReturnType<typeof account>>) => ({
+      bearer: user.bearer, cookies: { yomi_rt: await issueRefreshToken(user.id, { via: 'mobile' }) },
+    });
+    const eligibility = (s: Session) => app.inject({
+      url: '/auth/passkeys/mobile', remoteAddress: nextAddress(),
+      headers: { authorization: 'Bearer ' + s.bearer }, cookies: s.cookies,
+    });
+    const start = async (phone: Session) => {
+      const r = await post('mobile/start', {}, phone);
+      const { request } = ok(r);
+      assert.match(request, /^[A-Za-z0-9_-]{43}$/);
+      assert.deepEqual(r.json(), { request });
+      assert.deepEqual(cookies(r), {});
+      assert.equal(r.headers['cache-control'], 'no-store');
+      return request as string;
+    };
+    const add = ({ options, key, session }: Awaited<ReturnType<typeof registration>>) =>
+      post('register/verify', { name: 'Reader', response: key.register(options.challenge) }, session);
+
+    await t.test('reader and browser credentials are independent, with no transfer of access', async () => {
+      const me = await account(), other = await account(), phone = await reader(me);
+      const api = await issueApiToken(me.id, 'reader', ['write'], null);
+      const local = signSessionJwt(app, { sub: me.id, role: 'user' }, 300, true);
+      for (const s of [me, { bearer: me.bearer }, { bearer: other.bearer, cookies: phone.cookies },
+        { bearer: api.token, cookies: phone.cookies }, { bearer: local, cookies: phone.cookies },
+        { bearer: me.bearer, cookies: { yomi_rt: await issueRefreshToken(me.id, { via: 'local-pick' }) } }]) {
+        const r = await eligibility(s);
+        assert.equal(r.statusCode, 403, r.body);
+        refused(r, 'credential_required');
+        refused(await post('mobile/start', {}, s), 'credential_required');
+      }
+      const foreign = await app.inject({ method: 'POST', url: '/auth/passkeys/mobile/start', payload: {},
+        headers: { origin: 'https://other.example.test', authorization: 'Bearer ' + phone.bearer }, cookies: phone.cookies });
+      refused(foreign, 'forbidden');
+      assert.deepEqual(ok(await eligibility(phone)), { eligible: true });
+      const request = await start(phone);
+      const row = await one('SELECT * FROM mobile_passkey_requests WHERE user_id=$1', [me.id]);
+      assert.equal(row.origin, origin);
+      assert.equal(row.request_hash, sha256(request));
+      assert.ok(!JSON.stringify(row).includes(request));
+      refused(await post('mobile/check', { request }), 'unauthorized');
+      for (const s of [phone, { bearer: me.bearer, cookies: other.cookies }, { bearer: api.token, cookies: me.cookies }]) {
+        refused(await post('mobile/check', { request }, s), 'credential_required');
+        refused(await post('register/options', { password, mobileRequest: request }, s), 'credential_required');
+      }
+      refused(await post('register/options', { password }, phone), 'credential_required');
+      refused(await post('mobile/finish', { request }, me), 'credential_required');
+      refused(await post('mobile/finish', { request }, await reader(me)), 'invalid_request');
+      refused(await post('mobile/finish', { request }, await reader(other)), 'invalid_request');
+      const mismatch = await post('mobile/check', { request }, other);
+      assert.equal(mismatch.statusCode, 403);
+      refused(mismatch, 'wrong_account');
+      refused(await post('register/options', { password: 'bad', mobileRequest: request }, other), 'wrong_account');
+      assert.equal((await one('SELECT failed_logins FROM users WHERE id=$1', [other.id])).failed_logins, 0);
+      const checked = await post('mobile/check', { request }, me);
+      assert.deepEqual(ok(checked), { ok: true });
+      assert.deepEqual(cookies(checked), {});
+      // An unrelated enrollment on the same account cannot complete the request.
+      await enroll(me);
+      assert.deepEqual(ok(await post('mobile/finish', { request }, phone)), { added: false });
+      await q("UPDATE users SET auth_kind='oidc' WHERE id=$1", [me.id]);
+      refused(await eligibility(phone), 'credential_required');
+      refused(await post('mobile/start', {}, phone), 'credential_required');
+    });
+
+    await t.test('fresh password and factor required, one enrollment and one result across refresh rotation', async () => {
+      const me = await account(), phone = await reader(me);
+      const [code, spare] = await enable2fa(me.id);
+      const request = await start(phone);
+      for (const bad of ['', 'bad', random()]) {
+        refused(await post('mobile/check', { request: bad }, me), 'invalid_request');
+        refused(await post('register/options', { password, code, mobileRequest: bad }, me), 'invalid_request');
+      }
+      refused(await post('register/options', { password: 'bad', code, mobileRequest: request }, me), 'wrong_password');
+      refused(await post('register/options', { password, mobileRequest: request }, me), 'totp_required');
+      const pending = [await registration(me, code, request), await registration(me, spare, request)];
+      const refreshed = await app.inject({ method: 'POST', url: '/auth/refresh', cookies: phone.cookies });
+      const rotated = { bearer: ok(refreshed).accessToken, cookies: cookies(refreshed) };
+      const results = await Promise.all(pending.map(add));
+      assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 400]);
+      refused(results.find(r => r.statusCode === 400)!, 'invalid_request');
+      assert.equal((await list(me)).length, 1);
+      refused(await post('mobile/check', { request }, me), 'invalid_request');
+      const finish = await post('mobile/finish', { request }, rotated);
+      assert.deepEqual(ok(finish), { added: true });
+      assert.deepEqual(cookies(finish), {});
+      refused(await post('mobile/finish', { request }, rotated), 'invalid_request');
+      refused(await login(pending[results.findIndex(r => r.statusCode === 200)].key), 'totp_required');
+    });
+
+    await t.test('cancellation, expiry, origin changes and reader revocation invalidate outstanding challenges', async () => {
+      const me = await account();
+      for (const change of ['cancel', 'expire', 'origin', 'revoke']) {
+        const phone = await reader(me), request = await start(phone);
+        const pending = await registration(me, undefined, request);
+        if (change === 'cancel') assert.deepEqual(ok(await post('mobile/finish', { request }, phone)), { added: false });
+        if (change === 'expire') await q('UPDATE mobile_passkey_requests SET expires_at=now() WHERE request_hash=$1', [sha256(request)]);
+        if (change === 'origin') await q('UPDATE mobile_passkey_requests SET origin=$2 WHERE request_hash=$1', [sha256(request), 'https://' + rpID]);
+        if (change === 'revoke') await revokeRefreshToken(phone.cookies.yomi_rt);
+        refused(await post('mobile/check', { request }, me), 'invalid_request');
+        refused(await post('register/options', { password, mobileRequest: request }, me), 'invalid_request');
+        refused(await add(pending), 'invalid_request');
+        refused(await post('mobile/finish', { request }, phone), change === 'revoke' ? 'credential_required' : 'invalid_request');
+        assert.deepEqual(await list(me), []);
+      }
+    });
   });
 
   await t.test('password and passkey share one-time codes and pending sign-in is spent once', async () => {

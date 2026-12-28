@@ -1,12 +1,13 @@
 'use client';
 import { FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, getCurrentUser } from '@/lib/api';
 import { refusalBody, requestFailure } from '@/lib/refusals';
 import { useAuth } from '@/lib/auth';
 import { dayText, relativeTime } from '@/lib/format';
 import { createPasskey, passkeyCancelled, passkeysAvailable } from '@/lib/passkeys';
-import { shownDeviceName } from '@/lib/device';
+import { enrollMobilePasskey, mobilePasskeyOrigin } from '@/lib/mobilePasskey';
+import { deviceName, shownDeviceName } from '@/lib/device';
 import { readShownOnce, writeShownOnce } from '@/lib/shownOnce';
 import { Avatar } from '@/components/Avatar';
 import { useToast } from '@/components/Toast';
@@ -30,13 +31,15 @@ export function ProfileAccount() {
   // mode" in web/test/ssoOnly.test.ts fails.
   const { data: config, isFetched } = useAuthConfig();
   const { user, desktop, status } = useAuth();
+  const mobileOrigin = mobilePasskeyOrigin(config);
   return (
     <div className={SETTINGS_GRID}>
       <IdentitySection config={config} ready={isFetched} />
       {/* A member an admin let make profiles, and Uchiyomi Desktop's owner, who has no Members to make them in. */}
       {(user?.perms?.canManageProfiles || (desktop && user?.kind === 'desktop-owner')) && <ProfilesSection />}
-      {status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid') && passkeysAvailable(config) &&
-        <PasskeysSection owner={user.id} totpEnabled={!!user.totpEnabled} />}
+      {status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid') &&
+        (mobileOrigin ? <MobilePasskeysSection owner={user.id} origin={mobileOrigin} />
+          : passkeysAvailable(config) && <PasskeysSection owner={user.id} totpEnabled={!!user.totpEnabled} />)}
       {!ssoOnly(config) && <TwoFactorSection />}
       <SessionsSection />
       <SignOutSection />
@@ -160,14 +163,55 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
 
 interface Passkey { id: string; name: string; createdAt: string; lastUsedAt: string | null }
 
+function MobilePasskeysSection({ owner, origin }: { owner: string; origin: string }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [owner, origin]);
+  const { data, error, refetch } = useQuery({
+    queryKey: ['mobile-passkey', origin, owner], retry: false,
+    queryFn: ({ signal }) => api<{ eligible: boolean }>('/auth/passkeys/mobile', { expectedOwnerId: owner, signal }),
+  });
+  if (error instanceof ApiError && error.status === 403) return null;
+  if (!error && !data?.eligible) return null;
+
+  const add = async (button: HTMLButtonElement) => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    try {
+      const result = await enrollMobilePasskey(button, owner, origin, controller.signal);
+      if (result === 'added') toast(tr('Passkey added'), 'success');
+      if (result === 'cancelled') toast(tr('Cancelled'));
+      if (result === 'failed') toast(tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
+    } catch (e) {
+      if (!controller.signal.aborted && getCurrentUser() === owner && button.isConnected) {
+        toast(requestFailure(e) || refusalText(e) || tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
+      }
+    } finally {
+      pending.current = null;
+      setBusy(false);
+    }
+  };
+  return (
+    <Section id="passkeys" title={tr('Passkeys')} icon={<IcKey width={18} height={18} />}
+      action={!error && <button type="button" className="btn-key" data-uchiyomi-add-passkey disabled={busy}
+        onClick={event => void add(event.currentTarget)}>{busy ? tr('Opening…') : tr('Add passkey')}</button>}>
+      {error ? <Row label={tr('Could not load these settings.')}>
+        <button type="button" className="btn-key" onClick={() => void refetch()}>{tr('Try again')}</button>
+      </Row> : <p className="text-sm wrap-anywhere text-fog-400">
+        {tr('Confirm your password on {server} to add a passkey.', { server: `\u2068${new URL(origin).host}\u2069` })}
+      </p>}
+    </Section>
+  );
+}
+
 function PasskeysSection({ owner, totpEnabled }: { owner: string; totpEnabled: boolean }) {
   const toast = useToast();
-  const { setTotpEnabled } = useAuth();
   const formId = useId();
   const [action, setAction] = useState<'add' | Passkey | null>(null);
   const [busy, setBusy] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
   const { data, error, refetch } = useQuery({
     queryKey: ['passkeys', owner], retry: false,
     queryFn: ({ signal }) => api<{ passkeys: Passkey[] }>('/auth/passkeys', { signal, expectedOwnerId: owner }),
@@ -176,41 +220,6 @@ function PasskeysSection({ owner, totpEnabled }: { owner: string; totpEnabled: b
   // session with a working password may view the list or start either action.
   if (error instanceof ApiError && error.status === 403) return null;
   if (!data && !error) return null;
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!action || pending.current) return;
-    const form = event.currentTarget;
-    const fields = new FormData(form);
-    const name = String(fields.get('name') ?? '').trim();
-    if (action === 'add' && !name) return;
-    const proof = { password: String(fields.get('password')), code: String(fields.get('code') ?? '').trim() || undefined };
-    const controller = new AbortController();
-    pending.current = controller;
-    setBusy(true);
-    try {
-      if (action === 'add') await createPasskey(owner, name, proof, controller.signal);
-      else await api('/auth/passkeys/remove', {
-        json: { id: action.id, ...proof }, expectedOwnerId: owner, signal: controller.signal,
-      });
-      toast(action === 'add' ? tr('Passkey added') : tr('Passkey removed'), 'success');
-      setAction(null);
-      void refetch();
-    } catch (e) {
-      if (controller.signal.aborted || passkeyCancelled(e)) return;
-      const reason = refusalBody(e)?.error;
-      if (reason === 'totp_required') setTotpEnabled(true);
-      const duplicate = reason === 'passkey_exists' || (e instanceof Error && e.name === 'InvalidStateError');
-      toast(duplicate ? tr('That passkey is already registered.')
-        : reason === 'totp_required' ? tr('Enter the 6-digit code from your authenticator app, or a recovery code.')
-        : refusalText(e) || requestFailure(e) || tr('Could not change that'), 'error');
-    } finally {
-      // A registration cancelled at the browser prompt may already have spent the second factor.
-      for (const input of form.querySelectorAll<HTMLInputElement>('input[name=password], input[name=code]')) input.value = '';
-      pending.current = null;
-      setBusy(false);
-    }
-  };
 
   return (
     <Section id="passkeys" title={tr('Passkeys')} icon={<IcKey width={18} height={18} />}
@@ -228,25 +237,79 @@ function PasskeysSection({ owner, totpEnabled }: { owner: string; totpEnabled: b
             onClick={() => setAction(key)} className="btn-key btn-key-danger">{tr('Remove')}</button>
         </Row>
       ))}
-      {action && (
-        <form method="post" id={formId} onSubmit={submit} className="space-y-2 py-3 last:pb-0">
-          {action === 'add' ? (
-            <input name="name" autoFocus required maxLength={64} pattern=".*\S.*" autoComplete="off"
-              aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
-          ) : <p className="break-words text-sm text-fog-100">{tr('Remove “{name}”?', { name: action.name })}</p>}
-          <input name="password" type="password" autoComplete="current-password" required autoFocus={action !== 'add'}
-            aria-label={tr('Current password')} placeholder={tr('Current password')} className="field" />
-          {totpEnabled && <>
-            <input name="code" type="text" autoComplete="one-time-code" autoCorrect="off" autoCapitalize="none" required maxLength={32}
-              aria-label={tr('Authentication code')} placeholder={tr('Authentication code')} className="field" />
-            <p className="text-xs text-fog-400">{tr('Enter the 6-digit code from your authenticator app, or a recovery code.')}</p>
-          </>}
-          <button type="submit" disabled={busy} className={action === 'add' ? 'btn-key' : 'btn-key btn-key-danger'}>
-            {action === 'add' ? tr('Create a passkey') : tr('Remove')}
-          </button>
-        </form>
-      )}
+      {action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy, setBusy }} onDone={() => {
+        toast(action === 'add' ? tr('Passkey added') : tr('Passkey removed'), 'success');
+        setAction(null);
+        void refetch();
+      }} />}
     </Section>
+  );
+}
+
+/** The hosted iOS page uses this same confirmation form and WebAuthn ceremony, with an additional account check. */
+export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy, onDone, mobileRequest, onRejected }: {
+  formId?: string; owner: string; totpEnabled: boolean; action: 'add' | Passkey;
+  busy: boolean; setBusy: (busy: boolean) => void; onDone: () => void;
+  mobileRequest?: string; onRejected?: () => void;
+}) {
+  const toast = useToast();
+  const { user, setTotpEnabled } = useAuth();
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (pending.current) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const name = String(fields.get('name') ?? '').trim();
+    if (action === 'add' && !name) return;
+    const proof = { password: String(fields.get('password')), code: String(fields.get('code') ?? '').trim() || undefined };
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    try {
+      if (action === 'add') await createPasskey(owner, name, { ...proof, mobileRequest }, controller.signal);
+      else await api('/auth/passkeys/remove', {
+        json: { id: action.id, ...proof }, expectedOwnerId: owner, signal: controller.signal,
+      });
+      if (!controller.signal.aborted) onDone();
+    } catch (e) {
+      if (controller.signal.aborted || passkeyCancelled(e)) return;
+      const reason = refusalBody(e)?.error;
+      if (onRejected && (reason === 'invalid_request' || reason === 'credential_required' || reason === 'wrong_account'
+        || reason === 'unauthorized' || reason === 'no_session')) { onRejected(); return; }
+      if (reason === 'totp_required') setTotpEnabled(true);
+      const duplicate = reason === 'passkey_exists' || (e instanceof Error && e.name === 'InvalidStateError');
+      toast(duplicate ? tr('That passkey is already registered.')
+        : reason === 'totp_required' ? tr('Enter the 6-digit code from your authenticator app, or a recovery code.')
+        : refusalText(e) || requestFailure(e) || tr('Could not change that'), 'error');
+    } finally {
+      // A registration cancelled at the browser prompt may already have spent the second factor.
+      for (const input of form.querySelectorAll<HTMLInputElement>('input[name=password], input[name=code]')) input.value = '';
+      pending.current = null;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form method="post" id={formId} onSubmit={submit} className="space-y-2 py-3 last:pb-0">
+      {user?.username && <input type="hidden" autoComplete="username" name="username" value={user.username} />}
+      {action === 'add' ? (
+        <input name="name" autoFocus={!mobileRequest} defaultValue={mobileRequest ? deviceName() : undefined}
+          required maxLength={64} pattern=".*\S.*" autoComplete="off"
+          aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
+      ) : <p className="break-words text-sm text-fog-100">{tr('Remove “{name}”?', { name: action.name })}</p>}
+      <input name="password" type="password" autoComplete="current-password" required autoFocus={action !== 'add'}
+        aria-label={tr('Current password')} placeholder={tr('Current password')} className="field" />
+      {totpEnabled && <>
+        <input name="code" type="text" autoComplete="one-time-code" autoCorrect="off" autoCapitalize="none" required maxLength={32}
+          aria-label={tr('Authentication code')} placeholder={tr('Authentication code')} className="field" />
+        <p className="text-xs text-fog-400">{tr('Enter the 6-digit code from your authenticator app, or a recovery code.')}</p>
+      </>}
+      <button type="submit" disabled={busy} className={mobileRequest ? 'btn-accent w-full' : action === 'add' ? 'btn-key' : 'btn-key btn-key-danger'}>
+        {action === 'add' ? tr('Create a passkey') : tr('Remove')}
+      </button>
+    </form>
   );
 }
 

@@ -275,7 +275,7 @@ export default async function authRoutes(app: FastifyInstance) {
       // has no sign-up route at all.
       allowRegistration: !isDesktop() && local && !!s?.allow_registration,
       ...(!isDesktop() ? { mobileSignIn: true } : {}),
-      ...(origin ? { passkeyOrigin: origin } : {}),
+      ...(origin ? { passkeyOrigin: origin, mobilePasskey: true } : {}),
       oidc: oidcEnabled() ? { enabled: true, name: oidcName() } : { enabled: false, name: '' },
       // v0.63.0 (#208): `oidc-only` is a sign-in screen with the provider's button alone, and `rescue` the password form
       // beside it while AUTH_RESCUE_ADMIN reopens it for one admin (components/LoginScreen.tsx).

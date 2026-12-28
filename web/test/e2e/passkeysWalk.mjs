@@ -81,7 +81,7 @@ try {
   const device = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
     protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
   } });
-  const response = path => page.waitForResponse(r =>
+  const response = (path, client = page) => client.waitForResponse(r =>
     new URL(r.url()).pathname === path && r.request().method() === 'POST');
   const click = async (selector, path, status = 200) => {
     const [result] = await Promise.all([response(path), page.click(selector)]);
@@ -91,6 +91,12 @@ try {
   const button = '[data-passkey-login]';
   const form = '#passkeys form';
   const verify = '/auth/passkeys/login/verify';
+  const signInWithRecovery = async code => {
+    assert.equal((await click(button, verify, 401)).error, 'totp_required');
+    await page.waitForSelector('#login-code');
+    await page.type('#login-code', code);
+    assert.equal((await click('form button[type=submit]', '/auth/passkeys/login/code')).user.id, two.id);
+  };
   const account = async user => {
     await page.waitForSelector('#passkeys');
     assert.ok((await page.$eval('#signed-in', el => el.textContent)).includes('@' + user.username));
@@ -284,8 +290,116 @@ try {
   assert.equal(await exchange(codeVerifier), 400);
   assert.equal(await page.evaluate(async () => (await fetch('/auth/logout', { method: 'POST' })).status), 200);
   assert.equal(await app.evaluate(async () => (await (await fetch('/auth/refresh', { method: 'POST' })).json()).user.id), two.id);
-  assert.deepEqual(failures, [], 'no browser exceptions or server errors');
   console.log('✓ mobile second factor, explicit approval, callback, one-time exchange and independent refresh');
+
+  // The two cookie jars now model the signed-in app and the system browser. Only the wrapper's
+  // button events and custom URL handoff are simulated. The account page and hosted form run as shipped.
+  const add = '[data-uchiyomi-add-passkey]';
+  await app.setViewport({ width: 390, height: 844 });
+  await app.evaluateOnNewDocument(serverOrigin => {
+    window.uchiyomiNative = { platform: 'ios', protocolVersion: 2, serverOrigin, passkeyEnrollment: { version: 1 } };
+    window.addEventListener('uchiyomi:passkey-start', event => {
+      const button = event.target;
+      window.enrollment = { button, request: button.dataset.passkeyRequest };
+      button.dispatchEvent(new Event('uchiyomi:passkey-open', { bubbles: true }));
+    });
+  }, origin);
+  app.on('pageerror', err => failures.push(err.message));
+  app.on('response', res => { if (res.status() >= 500) failures.push(new URL(res.url()).pathname); });
+  await app.goto(origin + '/profile/?tab=account');
+  await app.waitForSelector(add);
+  assert.equal(await app.$(form), null, 'the app must not enroll locally');
+  app.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (req.isNavigationRequest() || /^\/auth\/(mobile|switch|logout|login|leave)\b/.test(path)) failures.push(path);
+  });
+
+  const start = async () => {
+    await app.bringToFront();
+    const [res] = await Promise.all([response('/auth/passkeys/mobile/start', app), app.click(add)]);
+    assert.equal(res.status(), 200);
+    await app.waitForFunction(() => !!window.enrollment);
+    const request = await app.evaluate(() => window.enrollment.request);
+    assert.match(request, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(request, (await res.json()).request);
+    return { request, state: randomBytes(32).toString('base64url') };
+  };
+  const openSheet = async ({ state, request }) => {
+    await page.bringToFront();
+    await page.goto(origin + '/mobile-passkey/#' + new URLSearchParams({ state, request }));
+  };
+  const callbackResult = async ({ state }, result) => {
+    const link = await page.waitForSelector(`a[href^="com.uchiyomi.reader:/mobile-passkey?"][href*="result=${result}"]`);
+    const url = new URL(await link.evaluate(el => el.href));
+    assert.deepEqual(Object.fromEntries(url.searchParams), { state, iss: origin, result });
+    return url.searchParams.get('result');
+  };
+  const finish = async ({ request }, result, added) => {
+    await app.bringToFront();
+    const pending = response('/auth/passkeys/mobile/finish', app);
+    await app.evaluate(detail => {
+      const { button } = window.enrollment;
+      delete window.enrollment;
+      button.dispatchEvent(new CustomEvent('uchiyomi:passkey-result', { detail, bubbles: true }));
+    }, result);
+    const res = await pending;
+    assert.equal(res.status(), 200);
+    assert.equal(JSON.parse(res.request().postData()).request, request);
+    assert.equal((await res.json()).added, added);
+    await app.waitForSelector(add + ':enabled');
+    assert.ok((await app.$eval('#signed-in', el => el.textContent)).includes('@' + two.username));
+    assert.equal(await app.$eval(add, button => button.dataset.passkeyRequest), undefined);
+    const notice = added ? 'Passkey added' : result === 'cancelled' ? 'Cancelled' : 'Could not confirm passkey setup';
+    await app.waitForFunction(text => document.body.innerText.includes(text), {}, notice);
+    assert.equal(await app.evaluate(() => document.body.innerText.includes('Passkey added')), added);
+  };
+
+  // An anonymous sheet cannot sign up, even with Open registration on. A claimed success alone
+  // must not tell the reader a key was saved, either.
+  try {
+    if (!config.allowRegistration) await registration(true);
+    const cancelled = await start();
+    await openSheet(cancelled);
+    await page.waitForSelector(button);
+    assert.equal(await page.$('[data-create-account]'), null);
+    await finish(cancelled, await callbackResult(cancelled, 'cancelled'), false);
+    await finish(await start(), 'added', false);
+  } finally {
+    if (!config.allowRegistration) await registration(false);
+  }
+  console.log('✓ hosted passkey cancellation and unconfirmed completion preserve the app account');
+
+  // The system browser can be signed in to a different account. Switch there, never in the app.
+  await page.bringToFront();
+  await page.goto(origin + '/profile/?tab=account');
+  assert.equal((await submitPasswordForm(page, one.username, password)).status(), 200);
+  await account(one);
+  const enrolling = await start();
+  await openSheet(enrolling);
+  await page.waitForSelector('[data-passkey-switch]');
+  assert.equal(await page.$(form), null);
+  await page.click('[data-passkey-switch]');
+  await page.waitForSelector(button);
+  await signInWithRecovery(recoveryCodes[2]);
+  await page.waitForSelector(form);
+  await cdp.send('WebAuthn.clearCredentials', device); // simulate another authenticator
+  await page.$eval(form + ' [name=name]', el => el.select());
+  await page.keyboard.type('Phone key');
+  await page.type(form + ' [name=password]', password);
+  await page.type(form + ' [name=code]', recoveryCodes[3]);
+  await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
+  await finish(enrolling, await callbackResult(enrolling, 'added'), true);
+  assert.equal(approvals, 1, 'no second sign-in approval');
+  assert.equal(await app.evaluate(async () => (await (await fetch('/auth/refresh', { method: 'POST' })).json()).user.id), two.id);
+  await page.bringToFront();
+  await page.goto(origin + '/profile/?tab=account');
+  await account(two);
+  assert.ok((await page.$eval('#passkeys', el => el.textContent)).includes('Phone key'));
+  await signOut();
+  await signInWithRecovery(recoveryCodes[4]); // only the newly enrolled credential remains in the authenticator
+  await account(two);
+  assert.deepEqual(failures, [], 'no browser exceptions, server errors or app login changes');
+  console.log('✓ hosted passkey enrollment switches only the browser, checks both factors and confirms the saved key');
 } finally {
   await browser?.close();
   proxy.close();

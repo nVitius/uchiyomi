@@ -159,6 +159,14 @@ components:
                   title: { type: [string, "null"] }
                   manual: { type: boolean }
   schemas:
+    MobilePasskeyRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: Opaque enrollment request. Never a login or session credential.
     PasskeyConfirmation:
       type: object
       required: [password]
@@ -1592,6 +1600,7 @@ paths:
         and `rescue: true` says password sign-in is open for one admin while AUTH_RESCUE_ADMIN names one.
         `allowRegistration` is always false in SSO-only mode. `mobileSignIn: true` advertises browser sign-in for the mobile app.
         `passkeyOrigin`, when present, is the one HTTPS origin allowed on all passkey POSTs. Its hostname is the RP ID.
+        `mobilePasskey: true` advertises hosted enrollment from an authenticated iOS reader.
         Passkey routes are absent in SSO-only mode (even during rescue), on Desktop and without an eligible HTTPS origin.
       security: []
       responses:
@@ -1625,6 +1634,81 @@ paths:
                         lastUsedAt: {type: [string, "null"], format: date-time}
         "401": {description: Missing or expired JWT}
         "403": {description: Ineligible account or session}
+  /auth/passkeys/mobile:
+    get:
+      tags: [auth]
+      operationId: mobilePasskeyEligibility
+      summary: Check whether the signed-in reader can request browser enrollment.
+      security: [{bearer: [], refreshCookie: []}]
+      responses:
+        "200":
+          description: Eligible mobile session.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eligible]
+                properties:
+                  eligible: {type: boolean}
+        "401": {description: Missing or expired JWT}
+        "403": {description: Ineligible account, origin or mobile session}
+  /auth/passkeys/mobile/start:
+    post:
+      tags: [auth]
+      operationId: startMobilePasskey
+      summary: Request passkey enrollment from an eligible mobile session.
+      security: [{bearer: [], refreshCookie: []}]
+      responses:
+        "200":
+          description: Bound to the issuing origin, account and mobile session for at most ten minutes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MobilePasskeyRequest'}
+        "401": {description: Missing or expired JWT}
+        "403": {description: Ineligible account, origin or mobile session}
+        "429": {description: Too many attempts}
+  /auth/passkeys/mobile/check:
+    post:
+      tags: [auth]
+      operationId: checkMobilePasskey
+      summary: Match a signed-in browser to the reader before showing the enrollment form.
+      security: [{bearer: [], refreshCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MobilePasskeyRequest'}
+      responses:
+        "200": {description: 'Same account and live reader request. Returns {ok: true}.'}
+        "400": {description: Invalid, expired or spent request}
+        "401": {description: Missing or expired JWT}
+        "403": {description: Wrong browser account, ineligible session or invalid origin}
+        "429": {description: Too many attempts}
+  /auth/passkeys/mobile/finish:
+    post:
+      tags: [auth]
+      operationId: finishMobilePasskey
+      summary: Consume a request from the original reader and cancel any unfinished enrollment.
+      security: [{bearer: [], refreshCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MobilePasskeyRequest'}
+      responses:
+        "200":
+          description: True only if this request registered a passkey.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added]
+                properties:
+                  added: {type: boolean}
+        "400": {description: Invalid, expired, spent or mismatched request}
+        "401": {description: Missing or expired JWT}
+        "403": {description: Ineligible account, origin or mobile session}
+        "429": {description: Too many attempts}
   /auth/passkeys/register/options:
     post:
       tags: [auth]
@@ -1636,7 +1720,15 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/PasskeyConfirmation'}
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/PasskeyConfirmation'}
+                - type: object
+                  properties:
+                    mobileRequest:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]{43}$'
+                      description: Include for hosted enrollment. Both registration steps check the reader and browser sessions.
       responses:
         "200": {description: PublicKeyCredentialCreationOptionsJSON with a five-minute registration cookie.}
         "400": {description: Invalid request}
@@ -1649,7 +1741,9 @@ paths:
       tags: [auth]
       operationId: finishPasskeyRegistration
       summary: Verify and store a discoverable credential.
-      description: Use the same session and registration cookie that received creation options from /auth/passkeys/register/options or /auth/register.
+      description: >-
+        Use the same session and registration cookie that received creation options from /auth/passkeys/register/options or /auth/register.
+        A mobile request, if supplied with the options request, must still be valid and is completed atomically with the insert.
       security: [{bearer: [], refreshCookie: [], passkeyRegistration: []}]
       requestBody:
         required: true

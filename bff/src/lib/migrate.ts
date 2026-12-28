@@ -64,6 +64,17 @@ CREATE TABLE IF NOT EXISTS passkeys (
 );
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
 
+-- The reader may find out whether enrollment succeeded, but this request never grants a session.
+CREATE TABLE IF NOT EXISTS mobile_passkey_requests (
+  request_hash text PRIMARY KEY,
+  origin text NOT NULL,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_id uuid NOT NULL,
+  expires_at timestamptz NOT NULL,
+  passkey_id uuid REFERENCES passkeys(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_passkey_expiry ON mobile_passkey_requests(expires_at);
+
 -- A browser holds the random cookie, the server holds its digest. Removing a key also cancels its pending 2FA.
 CREATE TABLE IF NOT EXISTS passkey_challenges (
   cookie_hash text PRIMARY KEY,
@@ -77,6 +88,8 @@ CREATE TABLE IF NOT EXISTS passkey_challenges (
   expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_passkey_challenges_expiry ON passkey_challenges(expires_at);
+-- Keep this digest after cancellation. Clearing it would turn a stale request into ordinary enrollment.
+ALTER TABLE passkey_challenges ADD COLUMN IF NOT EXISTS mobile_request_hash text;
 
 CREATE TABLE IF NOT EXISTS favorites (
   user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
