@@ -70,7 +70,7 @@ test('a sign-up refusal is said by its code first, and a closed server sends the
   // switched off while the form was open: the screen goes back to signing in and drops the link.
   const auth = code(read('lib/auth.tsx'));
   const register = slice(auth, 'const register = async', 'const logout');
-  assert.match(register, /api<[^>]*>\('\/auth\/register', \{\s*json: \{ username, password, deviceId: deviceId\(\), deviceName: deviceName\(\) \},/,
+  assert.match(register, /api<[^>]*>\('\/auth\/register', \{\s*json: \{ username, password, deviceId: deviceId\(\), deviceName: deviceName\(\), offerPasskey \},/,
     'the device does not name itself at sign-up');
   assert.match(register, /await replaceAuthedSession\(res\);/,
     'a sign-up does not adopt the session as a sign-in does');
