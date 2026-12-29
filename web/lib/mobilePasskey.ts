@@ -3,7 +3,7 @@ import { ssoOnly, type AuthConfig } from './authConfig';
 import { readerBridge } from './native';
 
 const token = /^[A-Za-z0-9_-]{43}$/;
-type Result = 'added' | 'cancelled' | 'failed';
+type Result = 'added' | 'removed' | 'cancelled' | 'failed';
 export interface MobilePasskeyRequest { state: string; request: string }
 
 /** Use the fragment to keep both random values out of navigation requests and referrers. */
@@ -22,23 +22,25 @@ export function mobilePasskeyCallback(origin: string, state: string, result: Res
   return url.href;
 }
 
-function enrollmentOrigin(): string | null {
+function hostedOrigin(removing = false): string | null {
   const host = readerBridge();
-  if (host?.passkeyEnrollment?.version !== 1) return null;
+  if (host?.passkeyEnrollment?.version !== 1 || (removing && host.passkeyManagement?.version !== 1)) return null;
   try {
     const url = new URL(host.serverOrigin);
     return url.protocol === 'https:' && url.origin === host.serverOrigin ? url.origin : null;
   } catch { return null; }
 }
 
-/** Version 1 binds a trusted tap and all subsequent events to the same Add passkey button. */
-export function hostedEnrollment(config: AuthConfig | undefined, owner: string) {
-  const origin = enrollmentOrigin();
+/** Each request stays bound to the tapped button. Older readers only recognize Add. */
+export function hostedPasskeys(config: AuthConfig | undefined, owner: string) {
+  const origin = hostedOrigin();
   if (!origin || config?.mobilePasskey !== true || config.desktop || ssoOnly(config) || config.passkeyOrigin !== origin) return null;
   return {
     origin,
-    buttonProps: { 'data-uchiyomi-add-passkey': '' },
-    open: (button: HTMLButtonElement, signal: AbortSignal) => enrollMobilePasskey(button, owner, origin, signal),
+    addButtonProps: { 'data-uchiyomi-add-passkey': '' },
+    removeButtonProps: hostedOrigin(true) === origin ? { 'data-uchiyomi-remove-passkey': '' } : null,
+    open: (button: HTMLButtonElement, signal: AbortSignal, removeId?: string) =>
+      changePasskey(button, owner, origin, signal, removeId),
   };
 }
 
@@ -60,7 +62,7 @@ function present(button: HTMLButtonElement, request: string, signal: AbortSignal
     };
     const returned = (event: Event) => {
       const result = (event as CustomEvent).detail;
-      finish(result === 'added' || result === 'cancelled' ? result : 'failed');
+      finish(result === 'added' || result === 'removed' || result === 'cancelled' ? result : 'failed');
     };
     let timer = setTimeout(() => finish('failed'), 5_000);
     signal.addEventListener('abort', abort, { once: true });
@@ -71,26 +73,28 @@ function present(button: HTMLButtonElement, request: string, signal: AbortSignal
   });
 }
 
-/** A callback is only a wake-up. The same reader session must confirm that the server actually saved a key. */
-async function enrollMobilePasskey(
-  button: HTMLButtonElement, owner: string, origin: string, signal: AbortSignal,
+/** A callback is only a wake-up. Confirm the exact operation with the original reader session. */
+async function changePasskey(
+  button: HTMLButtonElement, owner: string, origin: string, signal: AbortSignal, removeId?: string,
 ): Promise<Result | null> {
-  const current = () => !signal.aborted && button.isConnected && getCurrentUser() === owner && enrollmentOrigin() === origin;
+  const removing = removeId !== undefined;
+  const expected = removing ? 'removed' : 'added';
+  const current = () => !signal.aborted && button.isConnected && getCurrentUser() === owner && hostedOrigin(removing) === origin;
   if (!current()) return null;
   try {
     const { request } = await api<{ request: string }>('/auth/passkeys/mobile/start', {
-      expectedOwnerId: owner, json: {}, signal,
+      expectedOwnerId: owner, json: removing ? { removeId } : {}, signal,
     });
     if (!current()) return null;
     if (typeof request !== 'string' || !token.test(request)) return 'failed';
     const result = await present(button, request, signal);
     if (!current()) return null;
-    const { added } = await api<{ added: boolean }>('/auth/passkeys/mobile/finish', {
+    const confirmed = await api<{ added?: boolean; removed?: boolean }>('/auth/passkeys/mobile/finish', {
       expectedOwnerId: owner, json: { request }, signal,
     });
     if (!current()) return null;
-    if (added === true) return result === 'added' ? 'added' : 'failed';
-    return result === 'cancelled' ? 'cancelled' : 'failed';
+    if (confirmed[expected] === true && result === expected) return expected;
+    return confirmed[expected] === false && result === 'cancelled' ? 'cancelled' : 'failed';
   } catch (error) {
     if (!current()) return null;
     throw error;

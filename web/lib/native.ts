@@ -3,6 +3,7 @@ interface ReaderCapabilities {
   protocolVersion: 2;
   serverOrigin: string;
   passkeyEnrollment?: { version: 1 };
+  passkeyManagement?: { version: 1 };
 }
 type ReaderBridge = NativeHost | (ReaderCapabilities & { platform: 'android' });
 

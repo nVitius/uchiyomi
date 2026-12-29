@@ -34,7 +34,7 @@ test('only a capable browser at the configured HTTPS origin sees passkeys', () =
   browser.PublicKeyCredential = key;
 });
 
-test('Account loads browser management or a read-only reader list, independently of cache ownership', async (t) => {
+test('Account offers removal only with browser access or matching reader and server support', async (t) => {
   const config = { passkeyOrigin, mobilePasskey: true };
   const signal = new AbortController().signal;
   setCurrentUser('owner');
@@ -68,8 +68,16 @@ test('Account loads browser management or a read-only reader list, independently
     assert.deepEqual(await settings.load(signal), { passkeys: [saved] });
     readerResponse = { eligible: false, passkeys: [saved] };
     assert.equal(await settings.load(signal), null);
+    readerResponse = { eligible: true, passkeys: [{ ...saved, removeId: 'removal-id' }] };
+    assert.deepEqual(await settings.load(signal), { passkeys: [saved] }, 'older reader stays read-only');
+    browser.window.uchiyomiNative.passkeyManagement = { version: 1 };
+    const management = passkeySettings(config, 'owner')!;
+    assert.notEqual(management.key, settings.key);
+    assert.deepEqual(await management.load(signal), { passkeys: [{ ...saved, id: 'removal-id' }] });
+    readerResponse = { eligible: true, passkeys: [saved] };
+    assert.deepEqual(await management.load(signal), { passkeys: [saved] }, 'older server stays read-only');
   }
-  assert.deepEqual(paths, ['/auth/passkeys', ...Array(6).fill('/auth/passkeys/mobile')]);
+  assert.deepEqual(paths, ['/auth/passkeys', ...Array(12).fill('/auth/passkeys/mobile')]);
 });
 
 test('unsupported or cancelled AutoFill issues no request, and cancelling a browser prompt is benign', async (t) => {

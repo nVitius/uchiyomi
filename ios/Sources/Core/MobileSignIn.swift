@@ -75,15 +75,18 @@ struct MobileSignIn {
     }
 }
 
-/// Setup carries a short-lived request in the fragment. Its result can only
+/// A passkey change carries a short-lived request in the fragment. Its result can only
 /// prompt the current reader to recheck its own account with the server.
-struct MobilePasskeyEnrollment {
-    enum Result: String { case added, cancelled, failed }
+struct MobilePasskeyChange {
+    enum Action: String { case add, remove }
+    enum Result: String { case added, removed, cancelled, failed }
     private let context: BrowserContext
+    private let success: Result
     let browserURL: URL
 
-    init(origin: URL, request: String) throws {
+    init(origin: URL, request: String, action: Action) throws {
         context = try BrowserContext(origin: origin)
+        success = action == .add ? .added : .removed
         guard BrowserContext.validToken(request) else { throw ClientError.invalid("Invalid passkey request.") }
         var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false)!
         parts.path = "/mobile-passkey/"
@@ -93,7 +96,8 @@ struct MobilePasskeyEnrollment {
 
     func result(from url: URL) throws -> Result {
         let fields = try context.callback(url, path: "/mobile-passkey")
-        guard let value = fields["result"], let result = Result(rawValue: value) else {
+        guard let value = fields["result"], let result = Result(rawValue: value),
+              result == success || result == .cancelled || result == .failed else {
             throw ClientError.invalid("Invalid passkey result.")
         }
         return result

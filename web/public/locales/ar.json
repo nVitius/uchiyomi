@@ -2,7 +2,7 @@
   "_meta": {
     "language": "ar",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4986
+    "strings": 4987
   },
   "AniList manga URL or ID": "رابط مانغا AniList أو معرّفها",
   "Could not load the AniList link.": "تعذّر تحميل رابط AniList.",
@@ -4912,9 +4912,10 @@
   "Create a passkey": "إنشاء مفتاح مرور",
   "Add passkey": "إضافة مفتاح مرور",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "تعذّر تأكيد إعداد مفتاح المرور. تحقّق من مفاتيح المرور في المتصفح.",
+  "Could not confirm passkey removal. Check your passkeys in a browser.": "تعذّر تأكيد إزالة مفتاح المرور. تحقّق من مفاتيح المرور في المتصفح.",
   "Sign in with the account you use in the app.": "سجّل الدخول بالحساب الذي تستخدمه في التطبيق.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "أنت مسجّل الدخول في هذا المتصفح بحساب مختلف. سجّل الدخول بالحساب الذي تستخدمه في التطبيق.",
-  "Open passkey setup again from the Uchiyomi app.": "افتح إعداد مفتاح المرور مجددًا من تطبيق Uchiyomi.",
+  "Open Passkeys again from the Uchiyomi app.": "افتح «مفاتيح المرور» مرة أخرى من تطبيق Uchiyomi.",
   "Passkey added": "تمت إضافة مفتاح المرور",
   "Passkey removed": "تمت إزالة مفتاح المرور",
   "That passkey is already registered.": "مفتاح المرور هذا مسجّل بالفعل.",
