@@ -1200,38 +1200,47 @@ These routes are absent on Desktop, in SSO-only mode (including rescue) and with
 - Each POST allows ten attempts per address in five minutes, except login options (60 for AutoFill).
   Both registration and authentication require user verification. Passkey sessions can approve a mobile sign-in.
 
-**Adding a passkey from a reader.** A server advertising `mobilePasskey: true` supports hosted enrollment.
+**Managing passkeys from a reader.** A server advertising `mobilePasskey: true` supports hosted enrollment.
 Each API call needs the caller's access JWT and matching live refresh cookie. The reader and the browser keep
 their own sessions throughout.
 
-1. The reader calls `GET /auth/passkeys/mobile` when opening Account and after confirmed enrollment.
-   Eligible sessions receive `{eligible: true, passkeys}`. Each entry contains only `name`, `createdAt` and
-   `lastUsedAt` for the signed-in account and configured RP ID. Earlier servers omit the list.
-   On a tap, the reader posts `{}` to `/auth/passkeys/mobile/start`. The opaque `request` expires after ten
-   minutes or with the issuing mobile session, whichever comes first.
+1. The reader calls `GET /auth/passkeys/mobile` when opening Account and after a confirmed change.
+   Eligible sessions receive `{eligible: true, passkeys}`. Each entry contains `name`, `createdAt`,
+   `lastUsedAt` and a `removeId` for the signed-in account and configured RP ID. Earlier servers can omit
+   the ID or the list. POST `{}` for Add or `{removeId}` for Remove to `/auth/passkeys/mobile/start`.
+   The returned `request` is bound to the action and selected key. It expires after ten minutes or with
+   the issuing mobile session, whichever comes first.
+   On returning to the foreground, the reader retries a failed list GET up to twice for network errors,
+   HTTP 408 or 5xx responses. It keeps a previous list read-only if the outage continues.
 2. The app opens `/mobile-passkey/#state=…&request=…` at the selected HTTPS origin. The browser signs in if
    needed and posts `{request}` to `/auth/passkeys/mobile/check`. On **403** `wrong_account`, ask the user to
    sign in with the matching account in the browser. The request cannot sign anyone in.
-3. The browser adds `mobileRequest: request` to the normal passkey registration options request, including the
-   password and any required second factor. Verification checks the reader again and records completion with
-   the new credential. A **400** `invalid_request` means setup must start over from the app.
+3. For `{ok: true}`, add `mobileRequest: request` to the normal registration options request. For
+   `{ok: true, remove}`, show the name and dates from `remove`. On confirmation, POST
+   `{id: remove.id, mobileRequest: request, password, code?}` to `/auth/passkeys/remove`.
+   Both actions require a password and any second factor. The server rechecks the original reader session
+   and records completion in the same transaction as the change. On **400** `invalid_request`, start over
+   from the app.
 4. The fixed `com.uchiyomi.reader:/mobile-passkey` callback carries only `state`, `iss` and `result`.
    After the sheet closes, the original reader posts `{request}` to `/auth/passkeys/mobile/finish` once,
-   including on cancellation. This cancels unfinished requests. Only `{added: true}` confirms success.
+   including on cancellation. This cancels unfinished requests. A successful callback must match the
+   requested action and the server result, `{added: true}` or `{removed: true}`.
 
-**Reader bridge for passkeys.** The same Account button works in a browser and in a compatible reader.
+**Reader bridge for passkeys.** The same Account controls work in a browser and in a compatible reader.
 At document start, the reader exposes `window.uchiyomiNative` with `protocolVersion: 2`, `platform`
 (`ios` or `android`), its exact HTTPS `serverOrigin` and `passkeyEnrollment: { version: 1 }`.
-The origin must match the server's `passkeyOrigin`. iOS implements this contract today. A future Android
-reader can implement it independently of the iOS cache and navigation features.
+The origin must match the server's `passkeyOrigin`. Offer **Remove** only when the reader also advertises
+`passkeyManagement: { version: 1 }` and the server supplies a `removeId`. The same contract works across
+readers independently of their cache and navigation features.
 
-- Bind a trusted tap on `button[data-uchiyomi-add-passkey]` to that button, the active Account document,
-  account and server. Accept one bubbling `uchiyomi:passkey-start` from that button within 30 seconds.
+- Bind a trusted tap on `button[data-uchiyomi-add-passkey]` or `button[data-uchiyomi-remove-passkey]` to
+  that button, action, active Account document, account and server. Accept one bubbling
+  `uchiyomi:passkey-start` from that button within 30 seconds.
   Read only its opaque `data-passkey-request` (43 base64url characters). The reader generates its own
   state and builds the fixed HTTPS URL above. Never accept a destination URL from the page.
 - Dispatch `uchiyomi:passkey-open` on the same button when presenting the system browser. After checking
-  the fixed callback, state and issuer, dispatch `uchiyomi:passkey-result` with `detail` set to `added`,
-  `cancelled` or `failed`. Report dismissal as cancellation. The page confirms the result with the server.
+  the fixed callback, state, issuer and action, dispatch `uchiyomi:passkey-result` with `detail` set to
+  `added`, `removed`, `cancelled` or `failed`. Report dismissal as cancellation.
 - Retire the sheet if the button or request marker disappears, or if the document, account or server
   changes. Discard stale results. The bridge never passes a password, session or sign-in code.
 

@@ -10,10 +10,22 @@ final class PasskeyEnrollmentTests: XCTestCase {
             if try await test() { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        throw ClientError.invalid("Passkey enrollment did not settle.")
+        throw ClientError.invalid("Passkey change did not settle.")
     }
 
     func testSetupIsBoundToTheTappedButtonAndNeverCommitsASession() async throws {
+        try await verifyChange(.add)
+    }
+
+    func testRemovalIsBoundToTheTappedButtonAndNeverCommitsASession() async throws {
+        try await verifyChange(.remove)
+    }
+
+    private func verifyChange(_ action: MobilePasskeyChange.Action) async throws {
+        let successResult = action == .add ? "added" : "removed"
+        let wrongResult = action == .add ? "removed" : "added"
+        let marker = "data-uchiyomi-\(action.rawValue)-passkey"
+        let otherMarker = action == .add ? "data-uchiyomi-remove-passkey" : "data-uchiyomi-add-passkey"
         let profile = ServerProfile(id: UUID(), origin: URL(string: "https://reader.example:8443")!, port: 53054)
         let client = try RemoteClient(origin: profile.origin, vault: NoWrites())
         var active = true, canPresent = true
@@ -26,12 +38,12 @@ final class PasskeyEnrollmentTests: XCTestCase {
                 opened.append(url)
                 replies.append(reply)
                 return { cancellations += 1 }
-            }, availabilityChanged: { _ in }) { _ in XCTFail("Setup is not sign-in") }
+            }, availabilityChanged: { _ in }) { _ in XCTFail("Passkey changes cannot sign in") }
         let web = try await NativeWebView.make(profile: profile, policy: GatewayPolicy(profile: profile, token: "test"), serverSignIn: bridge)
         defer { bridge.retire(); web.stopLoading(); client.cancel() }
         let account = URL(string: "/profile/?tab=account", relativeTo: profile.localOrigin)!.absoluteURL
         let fixture = """
-            <main id="signed-in"><button data-uchiyomi-add-passkey>Add</button></main>
+            <main id="signed-in"><button \(marker)>\(action.rawValue)</button></main>
             <script>
             window.results = [];
             document.addEventListener('uchiyomi:passkey-open', event => results.push('open'));
@@ -61,7 +73,7 @@ final class PasskeyEnrollmentTests: XCTestCase {
         func expect(_ results: [String]) async throws {
             try await waitFor { try await evaluate("results") as? [String] == results }
         }
-        func callback(_ index: Int) throws -> URL {
+        func callback(_ index: Int, result: String? = nil) throws -> URL {
             let parts = try XCTUnwrap(URLComponents(url: opened[index], resolvingAgainstBaseURL: false))
             XCTAssertEqual(parts.host, "reader.example")
             XCTAssertEqual(parts.port, 8443)
@@ -69,12 +81,13 @@ final class PasskeyEnrollmentTests: XCTestCase {
             XCTAssertNil(parts.query)
             let context = try XCTUnwrap(parts.fragment)
             XCTAssertEqual(context.components(separatedBy: "&").last, "request=" + String(repeating: "A", count: 43))
-            return URL(string: "com.uchiyomi.reader:/mobile-passkey?result=added&\(context.prefix(49))&iss=\(profile.origin)")!
+            return URL(string: "com.uchiyomi.reader:/mobile-passkey?result=\(result ?? successResult)&\(context.prefix(49))&iss=\(profile.origin)")!
         }
 
         try await load(account)
         let capability = try await evaluate("""
             Object.isFrozen(uchiyomiNative.passkeyEnrollment) && uchiyomiNative.passkeyEnrollment.version === 1 &&
+            Object.isFrozen(uchiyomiNative.passkeyManagement) && uchiyomiNative.passkeyManagement.version === 1 &&
             !window.uchiyomiPasskey && !window.webkit?.messageHandlers?.serverSignIn
             """)
         XCTAssertEqual(capability as? Bool, true)
@@ -91,14 +104,16 @@ final class PasskeyEnrollmentTests: XCTestCase {
                                               forMainFrameOnly: true, in: ServerSignInBridge.world))
         try await load(account)
         _ = try await evaluate("requestSetup('bad request')")
+        _ = try await evaluate("document.querySelector('button').setAttribute('\(otherMarker)', ''); requestSetup()")
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(opened.isEmpty, "A malformed request or ambiguous action cannot open a sheet")
+        _ = try await evaluate("document.querySelector('button').removeAttribute('\(otherMarker)'); true")
         _ = try await evaluate("requestSetup()")
         try await expect(["open"])
         _ = try await evaluate("document.querySelector('button').dispatchEvent(new Event('uchiyomi:passkey-start'))")
         let success = try callback(0)
         replies[0](success, nil)
-        try await expect(["open", "added"])
+        try await expect(["open", successResult])
         XCTAssertEqual(opened.count, 1)
         XCTAssertEqual(web.url, account)
 
@@ -138,13 +153,31 @@ final class PasskeyEnrollmentTests: XCTestCase {
         try await expect(["cancelled", "failed", "open", "cancelled"])
         XCTAssertEqual(cancellations, 3)
         replies[5](try callback(5), nil)
+
+        _ = try await evaluate("results = []; requestSetup()")
+        try await expect(["open"])
+        replies[6](try callback(6, result: wrongResult), nil)
+        try await expect(["open", "failed"])
+
+        _ = try await evaluate("results = []; requestSetup()")
+        try await expect(["open"])
+        _ = try await evaluate("""
+            document.querySelector('button').removeAttribute('\(marker)');
+            document.querySelector('button').setAttribute('\(otherMarker)', '');
+            true
+            """)
+        try await waitFor { cancellations == 4 }
+        replies[7](try callback(7), nil)
+        try await expect(["open"])
+
+        try await load(account)
         _ = try await evaluate("document.querySelector('main').setAttribute('data-uchiyomi-hosted-sign-in',''); requestSetup()")
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(opened.count, 6, "A signed-out screen cannot open enrollment")
+        XCTAssertEqual(opened.count, 8, "A signed-out screen cannot open passkey management")
     }
 
     private struct NoWrites: CookieVault {
         func read() -> Data? { nil }
-        func write(_ data: Data) { XCTFail("Enrollment cannot change the app's saved cookies") }
+        func write(_ data: Data) { XCTFail("Passkey changes cannot change the app's saved cookies") }
     }
 }

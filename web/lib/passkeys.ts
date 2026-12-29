@@ -2,9 +2,9 @@ import {
   browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, startAuthentication, startRegistration,
   type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { ssoOnly, type AuthConfig } from './authConfig';
-import { hostedEnrollment } from './mobilePasskey';
+import { hostedPasskeys } from './mobilePasskey';
 import { readerBridge } from './native';
 
 /** A reader uses the server's sign-in page in a separate system browser. */
@@ -15,31 +15,42 @@ export function passkeysAvailable(config: AuthConfig | null | undefined): boolea
     && !!navigator.credentials?.get && !!navigator.credentials?.create;
 }
 
-interface Passkey {
-  /** Only browser management sessions receive a removal ID. */
-  id?: string;
+export interface PasskeySummary {
   name: string;
   createdAt: string;
   lastUsedAt: string | null;
 }
 
+export type PasskeyAction = 'add' | (PasskeySummary & { id: string });
+type Passkey = PasskeySummary & { id?: string };
+type ReaderPasskey = PasskeySummary & { removeId?: string };
+
 export interface PasskeySettings {
   key: string;
   owner: string;
   load: (signal: AbortSignal) => Promise<{ passkeys: Passkey[] | null } | null>;
-  hosted: ReturnType<typeof hostedEnrollment>;
+  hosted: ReturnType<typeof hostedPasskeys>;
 }
 
-/** Account shares the list and Add action. Only a credentialed browser can manage keys inline. */
+/** A connection can still be coming back on foreground. Never treat an authorization refusal as an outage. */
+export function passkeyListUnavailable(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiError && (error.status === 408 || error.status >= 500));
+}
+
+/** Account shares the list and actions. Only a credentialed browser can manage keys inline. */
 export function passkeySettings(config: AuthConfig | undefined, owner: string): PasskeySettings | null {
-  const hosted = hostedEnrollment(config, owner);
+  const hosted = hostedPasskeys(config, owner);
   if (hosted) return {
-    key: `${hosted.origin}:${owner}`, owner, hosted,
+    key: `${hosted.origin}:${owner}:${hosted.removeButtonProps ? 'manage' : 'add'}`, owner, hosted,
     async load(signal) {
-      const { eligible, passkeys } = await api<{ eligible: boolean; passkeys?: Passkey[] }>(
+      const { eligible, passkeys } = await api<{ eligible: boolean; passkeys?: ReaderPasskey[] }>(
         '/auth/passkeys/mobile', { signal, expectedOwnerId: owner },
       );
-      return eligible === true ? { passkeys: passkeys ?? null } : null;
+      if (eligible !== true) return null;
+      // Enable Remove only when the server and this reader both support the confirmation sheet.
+      return { passkeys: passkeys?.map(({ name, createdAt, lastUsedAt, removeId }) => ({
+        name, createdAt, lastUsedAt, ...(hosted.removeButtonProps && removeId ? { id: removeId } : {}),
+      })) ?? null };
     },
   };
   if (!passkeysAvailable(config)) return null;

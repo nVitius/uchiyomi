@@ -5,7 +5,10 @@ import { api, ApiError } from '@/lib/api';
 import { refusalBody, requestFailure } from '@/lib/refusals';
 import { useAuth } from '@/lib/auth';
 import { dayText, relativeTime } from '@/lib/format';
-import { createPasskey, passkeyCancelled, passkeySettings, type PasskeySettings } from '@/lib/passkeys';
+import {
+  createPasskey, passkeyCancelled, passkeyListUnavailable, passkeySettings,
+  type PasskeyAction, type PasskeySettings, type PasskeySummary,
+} from '@/lib/passkeys';
 import { deviceName, shownDeviceName } from '@/lib/device';
 import { readShownOnce, writeShownOnce } from '@/lib/shownOnce';
 import { Avatar } from '@/components/Avatar';
@@ -159,7 +162,10 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
 
 /* ================================= Passkeys ================================= */
 
-type PasskeyAction = 'add' | { id: string; name: string };
+function PasskeyDates({ createdAt, lastUsedAt }: PasskeySummary) {
+  return <>{tr('Created {when}', { when: dayText(Date.parse(createdAt), true) })} · {lastUsedAt
+    ? tr('last used {when}', { when: relativeTime(lastUsedAt) }) : tr('never used')}</>;
+}
 
 function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings; totpEnabled: boolean }) {
   const { owner, hosted } = settings;
@@ -169,58 +175,73 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
-  const { data, error, refetch } = useQuery({
-    queryKey: ['passkeys', settings.key], retry: false,
+  const qc = useQueryClient();
+  const queryKey = ['passkeys', settings.key];
+  const { data, error, isFetching, refetch } = useQuery({
+    // A focus refresh must not unmount the tapped row before the sheet's callback is checked.
+    queryKey, enabled: !busy,
+    retry: (failures, error) => failures < 2 && passkeyListUnavailable(error),
     queryFn: ({ signal }) => settings.load(signal),
   });
   // A hybrid profile may be open from home without a credential.
   if (error instanceof ApiError && error.status === 403) return null;
   if (!error && !data) return null;
+  // Keep a previous list read-only through an outage. A refused session must never show cached keys.
+  const list = !error || passkeyListUnavailable(error) ? data : null;
 
   const done = (completed: PasskeyAction) => {
+    // The server confirmed removal even if the next list request cannot reach it.
+    if (completed !== 'add' && data?.passkeys) {
+      qc.setQueryData(queryKey, { passkeys: data.passkeys.filter(key => key.id !== completed.id) });
+    }
     toast(completed === 'add' ? tr('Passkey added') : tr('Passkey removed'), 'success');
     setAction(null);
     void refetch();
   };
 
-  const add = async (button: HTMLButtonElement) => {
-    if (!hosted) { setAction(action ? null : 'add'); return; }
+  const change = async (button: HTMLButtonElement, next: PasskeyAction) => {
+    if (!hosted) { setAction(action ? null : next); return; }
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
+    setAction(next);
     setBusy(true);
+    const failure = next === 'add' ? tr('Could not confirm passkey setup. Check your passkeys in a browser.')
+      : tr('Could not confirm passkey removal. Check your passkeys in a browser.');
     try {
-      const result = await hosted.open(button, controller.signal);
-      if (result === 'added') done('add');
+      const result = await hosted.open(button, controller.signal, next === 'add' ? undefined : next.id);
+      if (result === 'added' || result === 'removed') done(next);
       if (result === 'cancelled') toast(tr('Cancelled'));
-      if (result === 'failed') toast(tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
+      if (result === 'failed') toast(failure, 'error');
     } catch (e) {
-      toast(requestFailure(e) || refusalText(e) || tr('Could not confirm passkey setup. Check your passkeys in a browser.'), 'error');
+      toast(requestFailure(e) || refusalText(e) || failure, 'error');
     } finally {
       pending.current = null;
+      setAction(null);
       setBusy(false);
     }
   };
 
   return (
     <Section id="passkeys" title={tr('Passkeys')} icon={<IcKey width={18} height={18} />}
-      action={data && <button type="button" className="btn-key" disabled={busy} data-prevent-update-reload={busy || undefined}
-        {...(hosted?.buttonProps ?? { 'aria-expanded': !!action, 'aria-controls': formId })}
-        onClick={event => void add(event.currentTarget)}>
-        {action ? tr('Cancel') : busy ? tr('Opening…') : tr('Add passkey')}
+      action={list && <button type="button" className="btn-key" disabled={busy || (!!error && !action)} data-prevent-update-reload={busy || undefined}
+        {...(hosted?.addButtonProps ?? { 'aria-expanded': !!action, 'aria-controls': formId })}
+        onClick={event => void change(event.currentTarget, 'add')}>
+        {!hosted && action ? tr('Cancel') : action === 'add' ? tr('Opening…') : tr('Add passkey')}
       </button>}>
-      {error ? <Row label={tr('Could not load these settings.')}>
-        <button type="button" className="btn-key" onClick={() => void refetch()}>{tr('Try again')}</button>
+      {error ? <Row label={list ? tr('Could not refresh the list') : tr('Could not load these settings.')}>
+        <button type="button" className="btn-key" disabled={isFetching} onClick={() => void refetch()}>{tr('Try again')}</button>
       </Row> : <Row label={tr('Sign in without typing your password.')} />}
-      {data?.passkeys?.map(({ id, name, createdAt, lastUsedAt }, index) => (
-        <Row key={id ?? index} label={<bdi className="break-all">{name}</bdi>}
-          help={<>{tr('Created {when}', { when: dayText(Date.parse(createdAt), true) })} · {lastUsedAt
-            ? tr('last used {when}', { when: relativeTime(lastUsedAt) }) : tr('never used')}</>}>
-          {id && <button type="button" disabled={!!action} aria-controls={formId} aria-label={tr('Remove “{name}”?', { name })}
-            onClick={() => setAction({ id, name })} className="btn-key btn-key-danger">{tr('Remove')}</button>}
+      {list?.passkeys?.map(({ id, ...key }, index) => (
+        <Row key={id ?? index} label={<bdi className="break-all">{key.name}</bdi>} help={<PasskeyDates {...key} />}>
+          {id && <button type="button" disabled={!!action || busy || !!error} aria-label={tr('Remove “{name}”?', { name: key.name })}
+            {...(hosted?.removeButtonProps ?? { 'aria-controls': formId })}
+            onClick={event => void change(event.currentTarget, { id, ...key })} className="btn-key btn-key-danger">
+            {hosted && action !== 'add' && action?.id === id ? tr('Opening…') : tr('Remove')}
+          </button>}
         </Row>
       ))}
-      {action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy, setBusy }} onDone={() => done(action)} />}
+      {!hosted && list && action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy: busy || !!error, setBusy }} onDone={() => done(action)} />}
     </Section>
   );
 }
@@ -249,7 +270,7 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
     try {
       if (action === 'add') await createPasskey(owner, name, { ...proof, mobileRequest }, controller.signal);
       else await api('/auth/passkeys/remove', {
-        json: { id: action.id, ...proof }, expectedOwnerId: owner, signal: controller.signal,
+        json: { id: action.id, ...proof, mobileRequest }, expectedOwnerId: owner, signal: controller.signal,
       });
       if (!controller.signal.aborted) onDone();
     } catch (e) {
@@ -277,7 +298,10 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
         <input name="name" autoFocus={!mobileRequest} defaultValue={mobileRequest ? deviceName() : undefined}
           required maxLength={64} pattern=".*\S.*" autoComplete="off"
           aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
-      ) : <p className="break-words text-sm text-fog-100">{tr('Remove “{name}”?', { name: action.name })}</p>}
+      ) : <div>
+        <p className="break-words text-sm text-fog-100">{tr('Remove “{name}”?', { name: action.name })}</p>
+        <p className="text-xs text-fog-400"><PasskeyDates {...action} /></p>
+      </div>}
       <input name="password" type="password" autoComplete="current-password" required autoFocus={action !== 'add'}
         aria-label={tr('Current password')} placeholder={tr('Current password')} className="field" />
       {totpEnabled && <>
@@ -285,7 +309,9 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
           aria-label={tr('Authentication code')} placeholder={tr('Authentication code')} className="field" />
         <p className="text-xs text-fog-400">{tr('Enter the 6-digit code from your authenticator app, or a recovery code.')}</p>
       </>}
-      <button type="submit" disabled={busy} className={mobileRequest ? 'btn-accent w-full' : action === 'add' ? 'btn-key' : 'btn-key btn-key-danger'}>
+      <button type="submit" disabled={busy} className={mobileRequest
+        ? action === 'add' ? 'btn-accent w-full' : 'btn-ghost w-full text-rose-300'
+        : action === 'add' ? 'btn-key' : 'btn-key btn-key-danger'}>
         {action === 'add' ? tr('Create a passkey') : tr('Remove')}
       </button>
     </form>

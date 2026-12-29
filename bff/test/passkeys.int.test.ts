@@ -429,7 +429,7 @@ test('passkeys', { skip: !dsn }, async (t) => {
     refused(await exchange(codeVerifier), 'invalid_grant');
   });
 
-  await t.test('enrollment from a signed-in reader', async (t) => {
+  await t.test('passkey management from a signed-in reader', async (t) => {
     const reader = async (user: Awaited<ReturnType<typeof account>>) => ({
       bearer: user.bearer, cookies: { yomi_rt: await issueRefreshToken(user.id, { via: 'mobile' }) },
     });
@@ -437,8 +437,8 @@ test('passkeys', { skip: !dsn }, async (t) => {
       url: '/auth/passkeys/mobile', remoteAddress: nextAddress(),
       headers: { authorization: 'Bearer ' + s.bearer }, cookies: s.cookies,
     });
-    const start = async (phone: Session) => {
-      const r = await post('mobile/start', {}, phone);
+    const start = async (phone: Session, removeId?: string) => {
+      const r = await post('mobile/start', removeId ? { removeId } : {}, phone);
       const { request } = ok(r);
       assert.match(request, /^[A-Za-z0-9_-]{43}$/);
       assert.deepEqual(r.json(), { request });
@@ -495,7 +495,7 @@ test('passkeys', { skip: !dsn }, async (t) => {
       refused(await post('mobile/start', {}, phone), 'credential_required');
     });
 
-    await t.test('the reader sees only its own passkey names and dates, without management access', async () => {
+    await t.test('the reader can select only its own keys on this server and cannot remove them directly', async () => {
       const me = await account(), other = await account(), phone = await reader(me);
       await enroll(other);
       const key = await enroll(me);
@@ -507,8 +507,14 @@ test('passkeys', { skip: !dsn }, async (t) => {
       const response = await eligibility(phone);
       assert.equal(response.headers['cache-control'], 'no-store');
       assert.deepEqual(ok(response), {
-        eligible: true, passkeys: [{ name: 'Laptop', createdAt: record.createdAt, lastUsedAt: record.lastUsedAt }],
+        eligible: true, passkeys: [{ removeId: record.id, name: 'Laptop', createdAt: record.createdAt, lastUsedAt: record.lastUsedAt }],
       });
+      const old = await one('SELECT id FROM passkeys WHERE user_id = $1 AND id <> $2', [me.id, record.id]);
+      for (const payload of [{ id: record.id }, { removeId: null }, { removeId: key.id }, { removeId: old.id },
+        { removeId: (await list(other))[0].id }, { removeId: record.id, action: 'add' }]) {
+        refused(await post('mobile/start', payload, phone), 'invalid_request');
+      }
+      assert.equal(await one('SELECT 1 FROM mobile_passkey_requests WHERE user_id=$1', [me.id]), null);
       refused(await app.inject({ url: '/auth/passkeys', headers: { authorization: 'Bearer ' + phone.bearer },
         cookies: phone.cookies }), 'credential_required');
       refused(await post('remove', { password, id: record.id }, phone), 'credential_required');
@@ -541,10 +547,71 @@ test('passkeys', { skip: !dsn }, async (t) => {
       assert.deepEqual(cookies(finish), {});
       const [saved] = await list(me);
       assert.deepEqual(ok(await eligibility(rotated)), {
-        eligible: true, passkeys: [{ name: 'Reader', createdAt: saved.createdAt, lastUsedAt: null }],
+        eligible: true, passkeys: [{ removeId: saved.id, name: 'Reader', createdAt: saved.createdAt, lastUsedAt: null }],
       });
       refused(await post('mobile/finish', { request }, rotated), 'invalid_request');
       refused(await login(pending[results.findIndex(r => r.statusCode === 200)].key), 'totp_required');
+    });
+
+    await t.test('a removal is bound to one key, one reader and a matching browser proof', async () => {
+      const me = await account(), other = await account(), phone = await reader(me);
+      const key = await enroll(me);
+      const [target] = await list(me);
+      await enroll(me); // The same name on both keys must never make the target ambiguous.
+      const sibling = await one('SELECT id FROM passkeys WHERE user_id=$1 AND id<>$2', [me.id, target.id]);
+      const [code, spare] = await enable2fa(me.id);
+      const request = await start(phone, target.id);
+      const payload = { id: target.id, password, code, mobileRequest: request };
+      const preview = await post('mobile/check', { request }, me);
+      assert.deepEqual(ok(preview), { ok: true, remove: target });
+      assert.equal(preview.headers['cache-control'], 'no-store');
+      refused(await post('mobile/check', { request }, other), 'wrong_account');
+      refused(await post('remove', payload, other), 'wrong_account');
+      refused(await post('remove', payload, phone), 'credential_required');
+      refused(await post('mobile/finish', { request }, await reader(me)), 'invalid_request');
+      refused(await post('register/options', { password, code, mobileRequest: request }, me), 'invalid_request');
+      refused(await post('remove', { ...payload, id: sibling.id }, me), 'invalid_request');
+      for (const mobileRequest of ['', 'bad', random(), await start(phone)]) {
+        refused(await post('remove', { ...payload, mobileRequest }, me), 'invalid_request');
+      }
+      refused(await post('remove', { ...payload, password: 'wrong' }, me), 'wrong_password');
+      refused(await post('remove', { ...payload, code: undefined }, me), 'totp_required');
+      refused(await post('remove', { ...payload, code: 'invalid' }, me), 'totp_invalid');
+      assert.equal((await list(me)).length, 2);
+      const refreshed = await app.inject({ method: 'POST', url: '/auth/refresh', cookies: phone.cookies });
+      const rotated = { bearer: ok(refreshed).accessToken, cookies: cookies(refreshed) };
+      const results = await Promise.all([code, spare].map(code => post('remove', { ...payload, code }, me)));
+      assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 400]);
+      refused(results.find(r => r.statusCode === 400)!, 'invalid_request');
+      refused(await post('mobile/check', { request }, me), 'invalid_request');
+      assert.deepEqual((await list(me)).map((k: { id: string }) => k.id), [sibling.id]);
+      assert.equal((await q("SELECT 1 FROM audit_log WHERE user_id=$1 AND event='passkey.remove'", [me.id])).length, 1);
+      const finish = await post('mobile/finish', { request }, rotated);
+      assert.deepEqual(ok(finish), { removed: true });
+      assert.deepEqual(cookies(finish), {});
+      refused(await post('mobile/finish', { request }, rotated), 'invalid_request');
+      refused(await login(key), 'invalid_credentials');
+    });
+
+    await t.test('a cancelled, stale or revoked removal cannot consume the proof or report success', async () => {
+      const me = await account();
+      await enroll(me);
+      const [{ id }] = await list(me);
+      const [code] = await enable2fa(me.id);
+      for (const change of ['cancel', 'expire', 'origin', 'revoke', 'removed elsewhere']) {
+        const phone = await reader(me), request = await start(phone, id);
+        ok(await post('mobile/check', { request }, me));
+        if (change === 'cancel') assert.deepEqual(ok(await post('mobile/finish', { request }, phone)), { removed: false });
+        if (change === 'expire') await q('UPDATE mobile_passkey_requests SET expires_at=now() WHERE request_hash=$1', [sha256(request)]);
+        if (change === 'origin') await q('UPDATE mobile_passkey_requests SET origin=$2 WHERE request_hash=$1', [sha256(request), 'https://' + rpID]);
+        if (change === 'revoke') await revokeRefreshToken(phone.cookies.yomi_rt);
+        if (change === 'removed elsewhere') ok(await post('remove', { id, password, code }, me));
+        refused(await post('mobile/check', { request }, me), 'invalid_request');
+        refused(await post('remove', { id, password, code, mobileRequest: request }, me), 'invalid_request');
+        const finish = await post('mobile/finish', { request }, phone);
+        if (change === 'removed elsewhere') assert.deepEqual(ok(finish), { removed: false });
+        else refused(finish, change === 'revoke' ? 'credential_required' : 'invalid_request');
+      }
     });
 
     await t.test('cancellation, expiry, origin changes and reader revocation invalidate outstanding challenges', async () => {

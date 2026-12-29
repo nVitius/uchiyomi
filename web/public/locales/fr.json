@@ -2,7 +2,7 @@
   "_meta": {
     "language": "fr",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4989
+    "strings": 4990
   },
   "AniList manga URL or ID": "URL ou identifiant du manga sur AniList",
   "Could not load the AniList link.": "Impossible de charger le lien AniList.",
@@ -4913,9 +4913,10 @@
   "Create a passkey": "Créer une clé d’accès",
   "Add passkey": "Ajouter une clé d’accès",
   "Could not confirm passkey setup. Check your passkeys in a browser.": "Impossible de confirmer la création de la clé d’accès. Vérifiez vos clés d’accès dans un navigateur.",
+  "Could not confirm passkey removal. Check your passkeys in a browser.": "Impossible de confirmer la suppression de la clé d’accès. Vérifiez vos clés d’accès dans un navigateur.",
   "Sign in with the account you use in the app.": "Connectez-vous avec le compte que vous utilisez dans l’application.",
   "This browser is signed in to a different account. Sign in with the account you use in the app.": "Un autre compte est connecté dans ce navigateur. Connectez-vous avec le compte que vous utilisez dans l’application.",
-  "Open passkey setup again from the Uchiyomi app.": "Relancez la configuration de la clé d’accès depuis l’application Uchiyomi.",
+  "Open Passkeys again from the Uchiyomi app.": "Rouvrez « Clés d’accès » dans l’application Uchiyomi.",
   "Passkey added": "Clé d’accès ajoutée",
   "Passkey removed": "Clé d’accès supprimée",
   "That passkey is already registered.": "Cette clé d’accès est déjà enregistrée.",

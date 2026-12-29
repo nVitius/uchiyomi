@@ -25,10 +25,16 @@ the passkey prompt. You still confirm the account before returning to the reader
    Your new key appears under **Passkeys** with its name, creation date and last use. Cancelling leaves
    the reader signed in. If setup expires, tap **Add passkey** to start again.
 
-The action needs a compatible app build, updated reader and server, and a mobile session for a password-enabled
-account at the configured HTTPS address. The cached reader opens the site in the system browser and keeps its
-own session. No second app authorization is needed. To remove a key, or if the action is unavailable,
-open the same HTTPS site in Safari and go to **Profile → Account → Passkeys**.
+### Remove a passkey
+
+In **Profile → Account → Passkeys**, tap **Remove** beside the key. Check the account, name and dates in the
+system sheet. Enter your password and any required second factor, then tap **Remove** to confirm. The key
+disappears from Account and can no longer sign in. Your current session stays open. You can delete the saved
+copy from your password manager separately.
+
+Both actions need a compatible app build, reader and server, and a password-enabled account at the configured
+HTTPS address. If your version only offers **Add passkey**, open the same site in Safari and go to
+**Profile → Account → Passkeys** to remove a key.
 
 The iOS app requires hosted sign-in to start a new session. If the server needs an update, tap **Try again** after updating it, or tap the server address to choose another server. An existing session can still open the reader, and downloaded chapters remain available during an offline session.
 
@@ -167,6 +173,10 @@ Record the IPA checksum, build number and effective signing identity with these 
   return to Account, and that the reader kept its session and reading position. Verify the new key appears
   immediately. Sign out, sign in with that key and check its last use. Repeat with an expired browser login,
   a different browser account and a cancelled prompt. Confirm only the intended account gained a key.
+- Tap **Remove** beside one of two test passkeys. Cancel and check both remain. Repeat and confirm the
+  removal. Only the selected key should disappear. Verify it can no longer sign in and the other key can.
+- Leave Account open and lock the phone for a minute. On unlock, check that a brief connection loss
+  recovers automatically. For a longer outage, verify the saved list stays read-only until a successful refresh.
 - Enroll a passkey in Safari. Sign out in both Safari and the app, then sign in through the app with Apple Passwords.
   Confirm the right account, reopen the app and check that the session persists. Remove the key in Safari and
   verify that a fresh sign-in requires another credential.

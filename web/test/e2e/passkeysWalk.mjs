@@ -35,7 +35,15 @@ function loopbackCertificate() {
 }
 const tls = loopbackCertificate();
 const pin = createHash('sha256').update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+let listFailures = 0;
 const proxy = createServer(tls, (req, res) => {
+  // Simulate a network outage on unlock without interfering with session refresh.
+  if (req.method === 'GET' && req.url === '/auth/passkeys/mobile' && listFailures > 0) {
+    listFailures--;
+    res.writeHead(503, { 'content-type': 'application/json', 'x-e2e-outage': '1' });
+    res.end(JSON.stringify({ error: 'server_unavailable' }));
+    return;
+  }
   const upstream = request(base, {
     path: req.url, method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https' },
   }, (reply) => { res.writeHead(reply.statusCode, reply.headers); reply.pipe(res); });
@@ -313,47 +321,63 @@ try {
   // The two cookie jars now model the signed-in app and the system browser. Only the wrapper's
   // button events and custom URL handoff are simulated. The account page and hosted form run as shipped.
   const add = '[data-uchiyomi-add-passkey]';
+  const remove = '[data-uchiyomi-remove-passkey]';
+  const removePhone = remove + '[aria-label="Remove “Phone key”?"]';
   await app.setViewport({ width: 390, height: 844 });
-  await app.evaluateOnNewDocument((serverOrigin, platform) => {
-    window.uchiyomiNative = { platform, protocolVersion: 2, serverOrigin, passkeyEnrollment: { version: 1 } };
+  const installBridge = capabilities => app.evaluateOnNewDocument((serverOrigin, platform, capabilities) => {
+    window.uchiyomiNative = { platform, protocolVersion: 2, serverOrigin, passkeyEnrollment: { version: 1 }, ...capabilities };
     window.addEventListener('uchiyomi:passkey-start', event => {
       const button = event.target;
       window.enrollment = { button, request: button.dataset.passkeyRequest };
       button.dispatchEvent(new Event('uchiyomi:passkey-open', { bubbles: true }));
     });
-  }, origin, readerPlatform);
+  }, origin, readerPlatform, capabilities);
+  const legacy = await installBridge({});
   app.on('pageerror', err => failures.push(err.message));
-  app.on('response', res => { if (res.status() >= 500) failures.push(new URL(res.url()).pathname); });
+  app.on('response', res => {
+    if (res.status() >= 500 && !res.headers()['x-e2e-outage']) failures.push(new URL(res.url()).pathname);
+  });
   const accountURL = origin + '/profile/?tab=account';
   if (readerPlatform === 'android') await openControlledReader(app, accountURL);
   else await app.goto(accountURL);
   await app.waitForSelector(add);
   assert.deepEqual(await passkeyCard(app, add), browserCard, 'the reader and browser offer the same passkey action');
   assert.equal(await app.$(form), null, 'the app must not enroll locally');
+  assert.equal(await app.$eval('#passkeys bdi', el => el.innerText), 'Other reader');
+  assert.doesNotMatch(await app.$eval('#passkeys', el => el.innerText), /Remove/, 'an older reader can only add');
+  await app.removeScriptToEvaluateOnNewDocument(legacy.identifier);
+  await installBridge({ passkeyManagement: { version: 1 } });
+  await app.reload();
+  await app.waitForSelector(add);
   const checkReaderKeys = async (added, used = false) => {
     const names = await app.$$eval('#passkeys bdi', keys => keys.map(key => key.innerText));
     assert.deepEqual(names.sort(), added ? ['Other reader', 'Phone key'] : ['Other reader']);
     const card = await app.$eval('#passkeys', el => el.innerText.replace(/\s+/g, ' '));
     assert.match(card, /Other reader Created [^·]+\d{4} · last used /);
     if (added) assert.match(card, used ? /Phone key Created [^·]+\d{4} · last used / : /Phone key Created [^·]+\d{4} · never used/);
-    assert.doesNotMatch(card, /Remove/, 'reader sessions cannot remove passkeys');
+    assert.equal(await app.$$eval(remove, buttons => buttons.length), names.length);
   };
   await checkReaderKeys(false);
   const guardSession = req => {
     const path = new URL(req.url()).pathname;
-    if (req.isNavigationRequest() || /^\/auth\/(mobile|switch|logout|login|leave)\b/.test(path)) failures.push(path);
+    if (req.isNavigationRequest() || /^\/auth\/(mobile|switch|logout|login|leave|passkeys\/remove)\b/.test(path)) failures.push(path);
   };
   app.on('request', guardSession);
 
-  const start = async () => {
+  const start = async (selector = add) => {
     await app.bringToFront();
-    const [res] = await Promise.all([response('/auth/passkeys/mobile/start', app), app.click(add)]);
+    const [res] = await Promise.all([response('/auth/passkeys/mobile/start', app), app.click(selector)]);
     assert.equal(res.status(), 200);
+    const body = JSON.parse(res.request().postData());
+    if (selector === add) assert.deepEqual(body, {});
+    else assert.ok(body.removeId);
     await app.waitForFunction(() => !!window.enrollment);
+    assert.equal(await app.evaluate(selector => window.enrollment.button.matches(selector), selector), true);
+    assert.equal(await app.$(form), null, 'reader never handles passkey confirmation');
     const request = await app.evaluate(() => window.enrollment.request);
     assert.match(request, /^[A-Za-z0-9_-]{43}$/);
     assert.equal(request, (await res.json()).request);
-    return { request, state: randomBytes(32).toString('base64url') };
+    return { request, state: randomBytes(32).toString('base64url'), removeId: body.removeId };
   };
   const openSheet = async ({ state, request }) => {
     await page.bringToFront();
@@ -365,7 +389,8 @@ try {
     assert.deepEqual(Object.fromEntries(url.searchParams), { state, iss: origin, result });
     return url.searchParams.get('result');
   };
-  const finish = async ({ request }, result, added) => {
+  const finish = async ({ request, removeId }, result, confirmed) => {
+    const removing = !!removeId;
     await app.bringToFront();
     const [res] = await Promise.all([
       response('/auth/passkeys/mobile/finish', app),
@@ -377,15 +402,17 @@ try {
     ]);
     assert.equal(res.status(), 200);
     assert.equal(JSON.parse(res.request().postData()).request, request);
-    assert.equal((await res.json()).added, added);
+    assert.deepEqual(await res.json(), removing ? { removed: confirmed } : { added: confirmed });
     await app.waitForSelector(add + ':enabled');
     assert.ok((await app.$eval('#signed-in', el => el.textContent)).includes('@' + two.username));
-    assert.equal(await app.$eval(add, button => button.dataset.passkeyRequest), undefined);
-    const notice = added ? 'Passkey added' : result === 'cancelled' ? 'Cancelled' : 'Could not confirm passkey setup';
+    assert.equal(await app.$$eval('#passkeys button', buttons => buttons.some(button => button.dataset.passkeyRequest !== undefined)), false);
+    const success = removing ? 'Passkey removed' : 'Passkey added';
+    const notice = confirmed ? success : result === 'cancelled' ? 'Cancelled' : 'Could not confirm passkey setup';
     await app.waitForFunction(text => document.body.innerText.includes(text), {}, notice);
-    assert.equal(await app.evaluate(() => document.body.innerText.includes('Passkey added')), added);
-    if (added) await app.waitForFunction(() => document.querySelector('#passkeys')?.innerText.includes('Phone key'));
-    await checkReaderKeys(added);
+    assert.equal(await app.evaluate(text => document.body.innerText.includes(text), success), confirmed);
+    if (confirmed) await app.waitForFunction(removing =>
+      document.querySelector('#passkeys')?.innerText.includes('Phone key') === !removing, {}, removing);
+    await checkReaderKeys(removing ? !confirmed : confirmed, removing);
   };
 
   // An anonymous sheet cannot sign up, even with Open registration on. A claimed success alone
@@ -440,6 +467,62 @@ try {
   await signOut();
   console.log('✓ hosted enrollment checks both factors, updates the reader list in place and keeps it after reload');
 
+  // The reader is backgrounded while the phone key is used in the browser. Age the reader's
+  // 30-second query cache, then let Chromium deliver the real visibilitychange on unlock.
+  const cover = await app.browserContext().newPage();
+  await signInWithRecovery(recoveryCodes[4]);
+  await account(two);
+  await signOut();
+  const unlock = async outage => {
+    await cover.bringToFront();
+    await app.waitForFunction(() => document.hidden, { polling: 100 });
+    await app.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 31_000;
+    });
+    listFailures = outage;
+    await app.bringToFront();
+  };
+  const [refreshed] = await Promise.all([
+    app.waitForFunction(() => {
+      const card = document.querySelector('#passkeys');
+      if (card?.querySelectorAll('bdi').length !== 2) return 'missing keys';
+      if (/Could not|Try again/.test(card.innerText)) return card.innerText;
+      return !card.innerText.includes('never used');
+    }),
+    unlock(1),
+  ]);
+  assert.equal(await refreshed.jsonValue(), true, 'unlock should refresh silently without hiding the keys');
+  assert.equal(listFailures, 0);
+  await checkReaderKeys(true, true);
+
+  const retryList = async ({ cached = true, phone = true } = {}) => {
+    await app.waitForFunction(() => document.querySelector('#passkeys')?.innerText.includes('Try again'));
+    const card = await app.$eval('#passkeys', el => el.innerText);
+    assert.equal(card.includes('Could not load these settings.'), !cached);
+    assert.equal(card.includes('Could not refresh the list'), cached);
+    if (cached) {
+      await checkReaderKeys(phone, true);
+      assert.ok(await app.$(add + ':disabled'));
+      assert.equal(await app.$(remove + ':enabled'), null);
+    } else {
+      assert.equal(await app.$('#passkeys bdi, ' + add + ', ' + remove), null);
+    }
+    listFailures = 0;
+    await app.$$eval('#passkeys button', buttons => buttons.find(b => b.innerText === 'Try again').click());
+    await app.waitForSelector(add + ':enabled');
+    assert.equal(await app.$(remove + ':disabled'), null);
+    assert.doesNotMatch(await app.$eval('#passkeys', el => el.innerText), /Could not|Try again/);
+    await checkReaderKeys(phone, true);
+  };
+  await unlock(Infinity);
+  await retryList();
+  listFailures = Infinity;
+  await app.reload();
+  await retryList({ cached: false });
+  await cover.close();
+  console.log('✓ unlock retries a transient failure silently, persistent refresh and first-load errors recover with Try again');
+
   // Sign out through Account, then redeem a fresh approval with only the newly enrolled key available.
   await app.bringToFront();
   const [logout] = await Promise.all([
@@ -449,7 +532,7 @@ try {
   assert.equal(await app.evaluate(async () => (await fetch('/auth/refresh', { method: 'POST' })).status), 401);
   await page.bringToFront();
   const next = await openSignIn();
-  await signInWithRecovery(recoveryCodes[4]);
+  await signInWithRecovery(recoveryCodes[5]);
   assert.equal(await exchange(await approve(next.state, 1), next.codeVerifier), 204);
   assert.equal(approvals, 2);
   await app.bringToFront();
@@ -460,8 +543,51 @@ try {
   await page.bringToFront();
   await page.goto(accountURL);
   await account(two);
-  assert.deepEqual(failures, [], 'no browser exceptions, server errors or app login changes');
   console.log('✓ a fresh reader sign-in with the new key shows both passkeys and updated last use');
+
+  // Remove uses the same server sheet. A cancellation must keep both keys and the reader session.
+  app.on('request', guardSession);
+  const openRemoval = async () => {
+    const attempt = await start(removePhone);
+    await openSheet(attempt);
+    await page.waitForSelector(form);
+    assert.match(await page.$eval(form, el => el.innerText), /Remove “Phone key”\?/);
+    assert.equal(await page.$(form + ' [name=name]'), null);
+    for (const field of ['password', 'code']) assert.ok(await page.$(form + ' [name=' + field + ']:required'));
+    return attempt;
+  };
+  const cancelled = await openRemoval();
+  await page.type(form + ' [name=password]', password);
+  await page.type(form + ' [name=code]', recoveryCodes[5]); // already spent on sign-in
+  assert.equal((await click(form + ' button[type=submit]', '/auth/passkeys/remove', 401)).error, 'totp_invalid');
+  await page.waitForSelector(form + ' button[type=submit]:enabled');
+  await finish(cancelled, await callbackResult(cancelled, 'cancelled'), false);
+  // Leave the cancelled sheet before opening a fresh one. Changing only the URL fragment keeps the previous form.
+  await page.bringToFront();
+  await page.goto(accountURL);
+  await account(two);
+  assert.ok(await page.$('#passkeys button[aria-label="Remove “Phone key”?"]'));
+  const removing = await openRemoval();
+  assert.ok(removing.request !== cancelled.request && removing.removeId === cancelled.removeId);
+  await page.type(form + ' [name=password]', password);
+  await page.type(form + ' [name=code]', recoveryCodes[6]);
+  const [removed] = await Promise.all([response('/auth/passkeys/remove'), page.click(form + ' button[type=submit]')]);
+  const proof = JSON.parse(removed.request().postData());
+  assert.ok(proof.mobileRequest === removing.request && proof.id === removing.removeId);
+  assert.equal(removed.status(), 200);
+  listFailures = Infinity; // A failed refresh must not bring a confirmed removal back into the list.
+  await finish(removing, await callbackResult(removing, 'removed'), true);
+  await retryList({ phone: false });
+  assert.equal(approvals, 2);
+  await page.bringToFront();
+  await page.goto(accountURL);
+  await account(two);
+  assert.deepEqual(await page.$$eval('#passkeys bdi', keys => keys.map(key => key.innerText)), ['Other reader']);
+  await signOut();
+  assert.equal((await click(button, verify, 401)).error, 'invalid_credentials');
+  assert.equal(await app.evaluate(async () => (await (await fetch('/auth/refresh', { method: 'POST' })).json()).user.id), two.id);
+  assert.deepEqual(failures, [], 'no browser exceptions, server errors or app login changes');
+  console.log('✓ cancelling removal preserves both keys, confirming removes only the selected key and keeps the reader signed in');
 } finally {
   await browser?.close();
   proxy.close();

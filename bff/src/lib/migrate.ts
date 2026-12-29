@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS passkeys (
 );
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
 
--- The reader may find out whether enrollment succeeded, but this request never grants a session.
+-- The reader may find out whether a passkey change succeeded. This request never grants a session.
 CREATE TABLE IF NOT EXISTS mobile_passkey_requests (
   request_hash text PRIMARY KEY,
   origin text NOT NULL,
@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS mobile_passkey_requests (
   passkey_id uuid REFERENCES passkeys(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_mobile_passkey_expiry ON mobile_passkey_requests(expires_at);
+-- NULL remove_id keeps existing enrollment requests valid. A removal must retain its target and
+-- outcome after the key is deleted, so remove_id intentionally has no cascading foreign key.
+ALTER TABLE mobile_passkey_requests ADD COLUMN IF NOT EXISTS remove_id uuid;
+ALTER TABLE mobile_passkey_requests ADD COLUMN IF NOT EXISTS removed_at timestamptz;
 
 -- A browser holds the random cookie, the server holds its digest. Removing a key also cancels its pending 2FA.
 CREATE TABLE IF NOT EXISTS passkey_challenges (

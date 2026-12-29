@@ -38,7 +38,8 @@ enum NativeWebView {
         serverSignIn?.install(in: configuration.userContentController)
         let json = String(data: try JSONSerialization.data(withJSONObject: marker), encoding: .utf8)!
         let controls = (appActions == nil ? "" : NativeAppActionsBridge.script) + (navigation == nil ? "" : NativeNavigationBridge.script)
-        let optionalControls = (appActions == nil ? "" : ", appActions") + (navigation == nil ? "" : ", navigation") + (serverSignIn == nil ? "" : ", serverSignIn: Object.freeze({version: 1, hostedOnly: true}), passkeyEnrollment: Object.freeze({version: 1})")
+        let optionalControls = (appActions == nil ? "" : ", appActions") + (navigation == nil ? "" : ", navigation")
+            + (serverSignIn == nil ? "" : ", serverSignIn: Object.freeze({version: 1, hostedOnly: true}), passkeyEnrollment: Object.freeze({version: 1}), passkeyManagement: Object.freeze({version: 1})")
         let script = """
             (() => {
               \(controls)

@@ -2,8 +2,8 @@
 // The full enrollment, AutoFill and sign-in flow runs against a virtual authenticator in test/e2e.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { passkeyCancelled, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
-import { setCurrentUser } from '../lib/api';
+import { passkeyCancelled, passkeyListUnavailable, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
+import { ApiError, setCurrentUser } from '../lib/api';
 import { usesNativeCache } from '../lib/native';
 
 const passkeyOrigin = 'https://reader.example.test:8443';
@@ -34,7 +34,15 @@ test('only a capable browser at the configured HTTPS origin sees passkeys', () =
   browser.PublicKeyCredential = key;
 });
 
-test('Account loads browser management or a read-only reader list, independently of cache ownership', async (t) => {
+test('only a temporary outage can retry a passkey list read and keep the previous list visible', () => {
+  assert.equal(passkeyListUnavailable(new TypeError('Load failed')), true);
+  assert.equal(passkeyListUnavailable(new ApiError(503, '{"error":"server_unavailable"}')), true);
+  for (const status of [408, 502, 504]) assert.equal(passkeyListUnavailable(new ApiError(status, '')), true);
+  for (const status of [401, 403, 404, 409, 423, 429]) assert.equal(passkeyListUnavailable(new ApiError(status, '')), false);
+  assert.equal(passkeyListUnavailable(new DOMException('Cancelled', 'AbortError')), false);
+});
+
+test('Account offers removal only with browser access or matching reader and server support', async (t) => {
   const config = { passkeyOrigin, mobilePasskey: true };
   const signal = new AbortController().signal;
   setCurrentUser('owner');
@@ -68,8 +76,16 @@ test('Account loads browser management or a read-only reader list, independently
     assert.deepEqual(await settings.load(signal), { passkeys: [saved] });
     readerResponse = { eligible: false, passkeys: [saved] };
     assert.equal(await settings.load(signal), null);
+    readerResponse = { eligible: true, passkeys: [{ ...saved, removeId: 'removal-id' }] };
+    assert.deepEqual(await settings.load(signal), { passkeys: [saved] }, 'older reader stays read-only');
+    browser.window.uchiyomiNative.passkeyManagement = { version: 1 };
+    const management = passkeySettings(config, 'owner')!;
+    assert.notEqual(management.key, settings.key);
+    assert.deepEqual(await management.load(signal), { passkeys: [{ ...saved, id: 'removal-id' }] });
+    readerResponse = { eligible: true, passkeys: [saved] };
+    assert.deepEqual(await management.load(signal), { passkeys: [saved] }, 'older server stays read-only');
   }
-  assert.deepEqual(paths, ['/auth/passkeys', ...Array(6).fill('/auth/passkeys/mobile')]);
+  assert.deepEqual(paths, ['/auth/passkeys', ...Array(12).fill('/auth/passkeys/mobile')]);
 });
 
 test('unsupported or cancelled AutoFill issues no request, and cancelling a browser prompt is benign', async (t) => {
