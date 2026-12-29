@@ -3960,6 +3960,7 @@ In **Profile → Account** (`/profile/?tab=Account`; every user has this):
   Give the passkey a name, confirm your password and any second factor, then select **Create a passkey**.
   Follow the prompt on your device. If you cancel, use a fresh two-factor code on your next attempt.
   You can add more than one passkey. The list shows when you added each key and last used it.
+  If the list can't refresh, it stays read-only. Once you're connected, select **Try again** to update it.
   To revoke a key, select **Remove** beside it and confirm with your password and any second factor.
   If your app version lacks **Remove**, use the same Account page in a browser. Delete the saved copy from
   your password manager separately. Revoke any sessions on a lost device under **Active sessions**.

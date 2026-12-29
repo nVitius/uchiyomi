@@ -2,8 +2,8 @@
 // The full enrollment, AutoFill and sign-in flow runs against a virtual authenticator in test/e2e.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { passkeyCancelled, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
-import { setCurrentUser } from '../lib/api';
+import { passkeyCancelled, passkeyListUnavailable, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
+import { ApiError, setCurrentUser } from '../lib/api';
 import { usesNativeCache } from '../lib/native';
 
 const passkeyOrigin = 'https://reader.example.test:8443';
@@ -32,6 +32,14 @@ test('only a capable browser at the configured HTTPS origin sees passkeys', () =
   delete browser.PublicKeyCredential;
   assert.equal(passkeysAvailable(config), false);
   browser.PublicKeyCredential = key;
+});
+
+test('only a temporary outage can retry a passkey list read and keep the previous list visible', () => {
+  assert.equal(passkeyListUnavailable(new TypeError('Load failed')), true);
+  assert.equal(passkeyListUnavailable(new ApiError(503, '{"error":"server_unavailable"}')), true);
+  for (const status of [408, 502, 504]) assert.equal(passkeyListUnavailable(new ApiError(status, '')), true);
+  for (const status of [401, 403, 404, 409, 423, 429]) assert.equal(passkeyListUnavailable(new ApiError(status, '')), false);
+  assert.equal(passkeyListUnavailable(new DOMException('Cancelled', 'AbortError')), false);
 });
 
 test('Account offers removal only with browser access or matching reader and server support', async (t) => {

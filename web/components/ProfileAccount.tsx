@@ -5,7 +5,10 @@ import { api, ApiError } from '@/lib/api';
 import { refusalBody, requestFailure } from '@/lib/refusals';
 import { useAuth } from '@/lib/auth';
 import { dayText, relativeTime } from '@/lib/format';
-import { createPasskey, passkeyCancelled, passkeySettings, type PasskeyAction, type PasskeySettings, type PasskeySummary } from '@/lib/passkeys';
+import {
+  createPasskey, passkeyCancelled, passkeyListUnavailable, passkeySettings,
+  type PasskeyAction, type PasskeySettings, type PasskeySummary,
+} from '@/lib/passkeys';
 import { deviceName, shownDeviceName } from '@/lib/device';
 import { readShownOnce, writeShownOnce } from '@/lib/shownOnce';
 import { Avatar } from '@/components/Avatar';
@@ -172,16 +175,25 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
-  const { data, error, refetch } = useQuery({
+  const qc = useQueryClient();
+  const queryKey = ['passkeys', settings.key];
+  const { data, error, isFetching, refetch } = useQuery({
     // A focus refresh must not unmount the tapped row before the sheet's callback is checked.
-    queryKey: ['passkeys', settings.key], retry: false, enabled: !busy,
+    queryKey, enabled: !busy,
+    retry: (failures, error) => failures < 2 && passkeyListUnavailable(error),
     queryFn: ({ signal }) => settings.load(signal),
   });
   // A hybrid profile may be open from home without a credential.
   if (error instanceof ApiError && error.status === 403) return null;
   if (!error && !data) return null;
+  // Keep a previous list read-only through an outage. A refused session must never show cached keys.
+  const list = !error || passkeyListUnavailable(error) ? data : null;
 
   const done = (completed: PasskeyAction) => {
+    // The server confirmed removal even if the next list request cannot reach it.
+    if (completed !== 'add' && data?.passkeys) {
+      qc.setQueryData(queryKey, { passkeys: data.passkeys.filter(key => key.id !== completed.id) });
+    }
     toast(completed === 'add' ? tr('Passkey added') : tr('Passkey removed'), 'success');
     setAction(null);
     void refetch();
@@ -212,24 +224,24 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
 
   return (
     <Section id="passkeys" title={tr('Passkeys')} icon={<IcKey width={18} height={18} />}
-      action={data && <button type="button" className="btn-key" disabled={busy} data-prevent-update-reload={busy || undefined}
+      action={list && <button type="button" className="btn-key" disabled={busy || (!!error && !action)} data-prevent-update-reload={busy || undefined}
         {...(hosted?.addButtonProps ?? { 'aria-expanded': !!action, 'aria-controls': formId })}
         onClick={event => void change(event.currentTarget, 'add')}>
         {!hosted && action ? tr('Cancel') : action === 'add' ? tr('Opening…') : tr('Add passkey')}
       </button>}>
-      {error ? <Row label={tr('Could not load these settings.')}>
-        <button type="button" className="btn-key" onClick={() => void refetch()}>{tr('Try again')}</button>
+      {error ? <Row label={list ? tr('Could not refresh the list') : tr('Could not load these settings.')}>
+        <button type="button" className="btn-key" disabled={isFetching} onClick={() => void refetch()}>{tr('Try again')}</button>
       </Row> : <Row label={tr('Sign in without typing your password.')} />}
-      {data?.passkeys?.map(({ id, ...key }, index) => (
+      {list?.passkeys?.map(({ id, ...key }, index) => (
         <Row key={id ?? index} label={<bdi className="break-all">{key.name}</bdi>} help={<PasskeyDates {...key} />}>
-          {id && <button type="button" disabled={!!action || busy} aria-label={tr('Remove “{name}”?', { name: key.name })}
+          {id && <button type="button" disabled={!!action || busy || !!error} aria-label={tr('Remove “{name}”?', { name: key.name })}
             {...(hosted?.removeButtonProps ?? { 'aria-controls': formId })}
             onClick={event => void change(event.currentTarget, { id, ...key })} className="btn-key btn-key-danger">
             {hosted && action !== 'add' && action?.id === id ? tr('Opening…') : tr('Remove')}
           </button>}
         </Row>
       ))}
-      {!hosted && action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy, setBusy }} onDone={() => done(action)} />}
+      {!hosted && list && action && <PasskeyForm {...{ formId, owner, totpEnabled, action, busy: busy || !!error, setBusy }} onDone={() => done(action)} />}
     </Section>
   );
 }

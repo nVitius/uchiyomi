@@ -1210,15 +1210,17 @@ their own sessions throughout.
    the ID or the list. POST `{}` for Add or `{removeId}` for Remove to `/auth/passkeys/mobile/start`.
    The returned `request` is bound to the action and selected key. It expires after ten minutes or with
    the issuing mobile session, whichever comes first.
+   On returning to the foreground, the reader retries a failed list GET up to twice for network errors,
+   HTTP 408 or 5xx responses. It keeps a previous list read-only if the outage continues.
 2. The app opens `/mobile-passkey/#state=…&request=…` at the selected HTTPS origin. The browser signs in if
    needed and posts `{request}` to `/auth/passkeys/mobile/check`. On **403** `wrong_account`, ask the user to
    sign in with the matching account in the browser. The request cannot sign anyone in.
 3. For `{ok: true}`, add `mobileRequest: request` to the normal registration options request. For
    `{ok: true, remove}`, show the name and dates from `remove`. On confirmation, POST
    `{id: remove.id, mobileRequest: request, password, code?}` to `/auth/passkeys/remove`.
-   Both actions require a password and any
-   second factor. The server rechecks the original reader session and records completion in the same
-   transaction as the change. On **400** `invalid_request`, start over from the app.
+   Both actions require a password and any second factor. The server rechecks the original reader session
+   and records completion in the same transaction as the change. On **400** `invalid_request`, start over
+   from the app.
 4. The fixed `com.uchiyomi.reader:/mobile-passkey` callback carries only `state`, `iss` and `result`.
    After the sheet closes, the original reader posts `{request}` to `/auth/passkeys/mobile/finish` once,
    including on cancellation. This cancels unfinished requests. A successful callback must match the

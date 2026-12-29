@@ -2,7 +2,7 @@ import {
   browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, startAuthentication, startRegistration,
   type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { ssoOnly, type AuthConfig } from './authConfig';
 import { hostedPasskeys } from './mobilePasskey';
 import { readerBridge } from './native';
@@ -32,7 +32,12 @@ export interface PasskeySettings {
   hosted: ReturnType<typeof hostedPasskeys>;
 }
 
-/** Account shares the list and Add action. Only a credentialed browser can manage keys inline. */
+/** A connection can still be coming back on foreground. Never treat an authorization refusal as an outage. */
+export function passkeyListUnavailable(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiError && (error.status === 408 || error.status >= 500));
+}
+
+/** Account shares the list and actions. Only a credentialed browser can manage keys inline. */
 export function passkeySettings(config: AuthConfig | undefined, owner: string): PasskeySettings | null {
   const hosted = hostedPasskeys(config, owner);
   if (hosted) return {

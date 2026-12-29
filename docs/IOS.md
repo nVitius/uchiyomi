@@ -157,6 +157,8 @@ Record the IPA checksum, build number and effective signing identity with these 
   a different browser account and a cancelled prompt. Confirm only the intended account gained a key.
 - Tap **Remove** beside one of two test passkeys. Cancel and check both remain. Repeat and confirm the
   removal. Only the selected key should disappear. Verify it can no longer sign in and the other key can.
+- Leave Account open and lock the phone for a minute. On unlock, check that a brief connection loss
+  recovers automatically. For a longer outage, verify the saved list stays read-only until a successful refresh.
 - Enroll a passkey in Safari. Sign out in both Safari and the app, then sign in through the app with Apple Passwords.
   Confirm the right account, reopen the app and check that the session persists. Remove the key in Safari and
   verify that a fresh sign-in requires another credential.
