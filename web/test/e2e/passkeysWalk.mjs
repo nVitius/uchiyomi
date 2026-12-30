@@ -124,9 +124,11 @@ try {
     await page.waitForSelector(form);
     const fields = await page.$eval(form, el => ({
       focused: document.activeElement === el.elements.namedItem('password'),
+      submit: el.querySelector('button[type=submit]').innerText,
       inputs: [...el.querySelectorAll('input')].map(input => [input.name, input.autocomplete]),
     }));
     assert.ok(fields.focused, 'Current password should receive initial focus');
+    assert.equal(fields.submit, action === 'add' ? 'Add passkey' : 'Remove', 'Safari uses the button text for AutoFill');
     assert.deepEqual(fields.inputs, [
       ['username', 'username'], ['password', 'current-password'],
       ...(withCode ? [['code', 'one-time-code']] : []),

@@ -320,7 +320,8 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
       <button type="submit" disabled={busy} className={mobileRequest
         ? action === 'add' ? 'btn-accent w-full' : 'btn-ghost w-full text-rose-300'
         : action === 'add' ? 'btn-key self-end' : 'btn-key btn-key-danger self-end'}>
-        {action === 'add' ? tr('Create a passkey') : tr('Remove')}
+        {/* “Create a passkey” makes Safari suggest a new password here, even with current-password. */}
+        {action === 'add' ? tr('Add passkey') : tr('Remove')}
       </button>
     </form>
   );

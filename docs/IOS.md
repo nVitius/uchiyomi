@@ -21,7 +21,7 @@ the passkey prompt. You still confirm the account before returning to the reader
    choose **Sign in with another account**. This changes the browser session only.
 3. Confirm your current password. If two-factor authentication is on, enter a fresh authenticator or
    recovery code. A code you just used to sign in cannot be used again.
-4. Check or edit the passkey name, tap **Create a passkey** and follow the device prompt.
+4. Check or edit the passkey name, tap **Add passkey** and follow the device prompt.
    The sheet closes and Account shows **Passkey added**.
    Your new key appears under **Passkeys** with its name, creation date and last use. Cancelling leaves
    the reader signed in. If setup expires, tap **Add passkey** to start again.
