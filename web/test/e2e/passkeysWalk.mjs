@@ -124,21 +124,23 @@ try {
     await page.waitForSelector(form);
     const fields = await page.$eval(form, el => ({
       focused: document.activeElement === el.elements.namedItem('password'),
+      submit: el.querySelector('button[type=submit]').innerText,
       inputs: [...el.querySelectorAll('input')].map(input => [input.name, input.autocomplete]),
     }));
     assert.ok(fields.focused, 'Current password should receive initial focus');
+    assert.equal(fields.submit, action === 'add' ? 'Add passkey' : 'Remove', 'Safari uses the button text for AutoFill');
     assert.deepEqual(fields.inputs, [
+      ...(action === 'add' ? [['name', 'off']] : []),
       ['username', 'username'], ['password', 'current-password'],
       ...(withCode ? [['code', 'one-time-code']] : []),
-      ...(action === 'add' ? [['name', 'off']] : []),
     ]);
   };
   const enroll = async (name, code) => {
     await page.click(browserAdd);
     await checkConfirmation('add', !!code);
+    await page.type(form + ' [name=name]', name);
     await page.type(form + ' [name=password]', password);
     if (code) await page.type(form + ' [name=code]', code);
-    await page.type(form + ' [name=name]', name);
     await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
     await page.waitForFunction(name => document.querySelector('#passkeys').textContent.includes(name), {}, name);
     const { credentials } = await cdp.send('WebAuthn.getCredentials', device);
@@ -492,10 +494,10 @@ try {
   await signInWithRecovery(recoveryCodes[2]);
   await checkConfirmation('add', true);
   await cdp.send('WebAuthn.clearCredentials', device); // simulate another authenticator
-  await page.type(form + ' [name=password]', password);
-  await page.type(form + ' [name=code]', recoveryCodes[3]);
   await page.$eval(form + ' [name=name]', el => el.select());
   await page.keyboard.type('Phone key');
+  await page.type(form + ' [name=password]', password);
+  await page.type(form + ' [name=code]', recoveryCodes[3]);
   await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
   await finish(enrolling, await callbackResult(enrolling, 'added'), true);
   assert.equal(approvals, 1, 'no second sign-in approval');
