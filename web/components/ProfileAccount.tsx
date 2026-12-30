@@ -300,11 +300,15 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
 
   return (
     <form method="post" id={formId} onSubmit={submit} className="flex flex-col gap-2 py-3 last:pb-0">
-      {user?.username && <input type="hidden" autoComplete="username" name="username" value={user.username} />}
-      {action !== 'add' && <div>
+      {action === 'add' ? (
+        <input name="name" defaultValue={mobileRequest ? deviceName() : undefined}
+          required maxLength={64} pattern=".*\S.*" autoComplete="off"
+          aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
+      ) : <div>
         <p className="break-words text-sm text-fog-100">{tr('Remove “{name}”?', { name: action.name })}</p>
         <p className="text-xs text-fog-400"><PasskeyDates {...action} /></p>
       </div>}
+      {user?.username && <input type="hidden" autoComplete="username" name="username" value={user.username} />}
       <input name="password" type="password" autoComplete="current-password" required autoFocus
         aria-label={tr('Current password')} placeholder={tr('Current password')} className="field" />
       {totpEnabled && <>
@@ -312,11 +316,6 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
           aria-label={tr('Authentication code')} placeholder={tr('Authentication code')} className="field" />
         <p className="text-xs text-fog-400">{tr('Enter the 6-digit code from your authenticator app, or a recovery code.')}</p>
       </>}
-      {action === 'add' && (
-        <input name="name" defaultValue={mobileRequest ? deviceName() : undefined}
-          required maxLength={64} pattern=".*\S.*" autoComplete="off"
-          aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
-      )}
       <button type="submit" disabled={busy} className={mobileRequest
         ? action === 'add' ? 'btn-accent w-full' : 'btn-ghost w-full text-rose-300'
         : action === 'add' ? 'btn-key self-end' : 'btn-key btn-key-danger self-end'}>
