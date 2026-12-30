@@ -36,7 +36,7 @@ export function ProfileAccount() {
   const settings = status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid')
     ? passkeySettings(config, user.id) : null;
   return (
-    <div className={SETTINGS_GRID}>
+    <div className={`${SETTINGS_GRID} [&_form_.field]:max-w-none`}>
       <IdentitySection config={config} ready={isFetched} />
       {/* A member an admin let make profiles, and Uchiyomi Desktop's owner, who has no Members to make them in. */}
       {(user?.perms?.canManageProfiles || (desktop && user?.kind === 'desktop-owner')) && <ProfilesSection />}
@@ -136,7 +136,7 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
       {/* v0.63.0 (#208): linked to the provider, or a way to link -- how an account that already exists moves to SSO before
           the server turns SSO-only mode on. A link, not a request: the server reads this browser's session. */}
       {provider && (
-        <Row label={tr('Single sign-on')}
+        <Row status={false} label={tr('Single sign-on')}
           help={user?.sso ? tr('You can sign in with {name}.', { name: `\u2068${provider}\u2069` }) : tr('Link this account to {name} to sign in with it.', { name: `\u2068${provider}\u2069` })}>
           {!user?.sso && <a href="/auth/oidc/link" className="btn-key" data-sso-link>{tr('Link to {name}', { name: `\u2068${provider}\u2069` })}</a>}
         </Row>
@@ -144,14 +144,14 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
 
       {/* The one explicit Save on this tab that is not an action: a password must never save as you type. */}
       {!ssoOnly(config) && <Row stacked label={tr('Change password')} status={status}>
-        <form onSubmit={changePw} className="space-y-2">
+        <form onSubmit={changePw} className="flex flex-col gap-2">
           <label htmlFor={curId} className="sr-only">{tr('Current password')}</label>
           <input id={curId} type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)}
             placeholder={tr('Current password')} className="field" />
           <label htmlFor={nextId} className="sr-only">{tr('New password (min 8 characters)')}</label>
           <input id={nextId} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)}
             placeholder={tr('New password (min 8 characters)')} className="field" />
-          <button type="submit" disabled={!valid || status.kind === 'saving'} className="btn-accent px-4 py-2 text-sm disabled:opacity-50">
+          <button type="submit" disabled={!valid || status.kind === 'saving'} className="btn-accent self-end px-4 py-2 text-sm disabled:opacity-50">
             {tr('Update password')}
           </button>
         </form>
@@ -229,11 +229,11 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
         onClick={event => void change(event.currentTarget, 'add')}>
         {!hosted && action ? tr('Cancel') : action === 'add' ? tr('Opening…') : tr('Add passkey')}
       </button>}>
-      {error ? <Row label={list ? tr('Could not refresh the list') : tr('Could not load these settings.')}>
+      {error ? <Row status={false} label={list ? tr('Could not refresh the list') : tr('Could not load these settings.')}>
         <button type="button" className="btn-key" disabled={isFetching} onClick={() => void refetch()}>{tr('Try again')}</button>
-      </Row> : <Row label={tr('Sign in without typing your password.')} />}
+      </Row> : <Row status={false} label={tr('Sign in without typing your password.')} />}
       {list?.passkeys?.map(({ id, ...key }, index) => (
-        <Row key={id ?? index} label={<bdi className="break-all">{key.name}</bdi>} help={<PasskeyDates {...key} />}>
+        <Row key={id ?? index} status={false} label={<bdi className="break-all">{key.name}</bdi>} help={<PasskeyDates {...key} />}>
           {id && <button type="button" disabled={!!action || busy || !!error} aria-label={tr('Remove “{name}”?', { name: key.name })}
             {...(hosted?.removeButtonProps ?? { 'aria-controls': formId })}
             onClick={event => void change(event.currentTarget, { id, ...key })} className="btn-key btn-key-danger">
@@ -292,7 +292,7 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
   };
 
   return (
-    <form method="post" id={formId} onSubmit={submit} className="space-y-2 py-3 last:pb-0">
+    <form method="post" id={formId} onSubmit={submit} className="flex flex-col gap-2 py-3 last:pb-0">
       {user?.username && <input type="hidden" autoComplete="username" name="username" value={user.username} />}
       {action === 'add' ? (
         <input name="name" autoFocus={!mobileRequest} defaultValue={mobileRequest ? deviceName() : undefined}
@@ -311,7 +311,7 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
       </>}
       <button type="submit" disabled={busy} className={mobileRequest
         ? action === 'add' ? 'btn-accent w-full' : 'btn-ghost w-full text-rose-300'
-        : action === 'add' ? 'btn-key' : 'btn-key btn-key-danger'}>
+        : action === 'add' ? 'btn-key self-end' : 'btn-key btn-key-danger self-end'}>
         {action === 'add' ? tr('Create a passkey') : tr('Remove')}
       </button>
     </form>
@@ -396,18 +396,18 @@ function TwoFactorSection() {
 
   return (
     <Section id="two-factor" title={tr('Two-factor authentication')} icon={<IcCheck width={18} height={18} />} action={action}>
-      <Row label={totpOn ? tr('Your account is protected with an authenticator app.') : tr('Add a second step at login with an authenticator app.')} />
+      <Row status={false} label={totpOn ? tr('Your account is protected with an authenticator app.') : tr('Add a second step at login with an authenticator app.')} />
 
       {recovery && (
         <div className="py-3 last:pb-0">
           <p className="mb-2 max-w-prose text-sm text-fog-300">{tr('Save these recovery codes somewhere safe. Each works once if you lose your authenticator.')}</p>
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-ink-900 p-3 font-mono text-xs text-fog-100">{recovery.map((c) => <span key={c}>{c}</span>)}</div>
-          <button type="button" onClick={() => setRecovery(null)} className="btn-accent mt-3 px-4 py-2 text-sm">{tr('Done')}</button>
+          <button type="button" onClick={() => setRecovery(null)} className="btn-accent ms-auto mt-3 flex px-4 py-2 text-sm">{tr('Done')}</button>
         </div>
       )}
 
       {setup && !totpOn && (
-        <form id={boxId} onSubmit={(e) => { e.preventDefault(); if (code.trim().length >= 6 && enPw) void enableTotp(); }} className="space-y-3 py-3 last:pb-0">
+        <form id={boxId} onSubmit={(e) => { e.preventDefault(); if (code.trim().length >= 6 && enPw) void enableTotp(); }} className="flex flex-col gap-3 py-3 last:pb-0">
           <p className="text-sm text-fog-300">{tr('Scan with Google Authenticator, Authy, 1Password, etc.')}</p>
           {setup.qr && /* eslint-disable-next-line @next/next/no-img-element */ <img src={setup.qr} alt={tr('QR code')} className="mx-auto h-44 w-44 rounded-lg bg-white p-1" />}
           <p className="break-all text-center font-mono text-[11px] text-fog-500">{tr('or enter key: {key}', { key: setup.secret })}</p>
@@ -417,17 +417,17 @@ function TwoFactorSection() {
           <label htmlFor={codeId} className="sr-only">{tr('6-digit code')}</label>
           <input id={codeId} type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)}
             placeholder={tr('6-digit code')} className="field text-center tracking-[0.3em]" />
-          <button type="submit" disabled={code.trim().length < 6 || !enPw} className="btn-accent px-4 py-2 text-sm disabled:opacity-50">{tr('Verify and enable')}</button>
+          <button type="submit" disabled={code.trim().length < 6 || !enPw} className="btn-accent self-end px-4 py-2 text-sm disabled:opacity-50">{tr('Verify and enable')}</button>
         </form>
       )}
 
       {disabling && totpOn && (
-        <form id={boxId} onSubmit={(e) => { e.preventDefault(); if (disPw) void disableTotp(); }} className="space-y-2 py-3 last:pb-0">
+        <form id={boxId} onSubmit={(e) => { e.preventDefault(); if (disPw) void disableTotp(); }} className="flex flex-col gap-2 py-3 last:pb-0">
           <label htmlFor={pwId} className="sr-only">{tr('Confirm password to disable')}</label>
           <input id={pwId} type="password" autoComplete="current-password" value={disPw} onChange={(e) => setDisPw(e.target.value)}
             placeholder={tr('Confirm password to disable')} className="field" />
           <button type="submit" disabled={!disPw}
-            className="btn-key btn-key-danger text-red-300">{tr('Disable 2FA')}</button>
+            className="btn-key btn-key-danger self-end text-red-300">{tr('Disable 2FA')}</button>
         </form>
       )}
     </Section>
@@ -471,7 +471,7 @@ function ProfilesSection() {
     <Section id="profiles" title={tr('Profiles')} icon={<IcUser width={18} height={18} />}
       description={tr('They open without a password on your home network: switch to one from your profile photo.')}>
       {(data?.content ?? []).map((p) => (
-        <Row key={p.id} label={<span className="flex items-center gap-2"><Avatar avatar={p.avatar} size={24} />{p.displayName}</span>}>
+        <Row key={p.id} status={false} label={<span className="flex items-center gap-2"><Avatar avatar={p.avatar} size={24} />{p.displayName}</span>}>
           <button type="button" onClick={() => setRemoving(p)} className="btn-key btn-key-danger">{tr('Remove')}</button>
         </Row>
       ))}
@@ -516,7 +516,7 @@ function SessionsSection() {
     <Section id="sessions" title={tr('Active sessions')} icon={<IcGrid width={18} height={18} />}
       action={rows.length > 1 ? <button type="button" onClick={logoutAll} className="btn-key">{tr('Log out others')}</button> : undefined}>
       {rows.map((s) => (
-        <Row key={s.id}
+        <Row key={s.id} status={false}
           label={<>
             {shownDeviceName(s.device_name) || tr('Device')}
             {s.current && <span className="ms-2 rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-semibold text-accent">{tr('This device')}</span>}
@@ -542,7 +542,7 @@ function SignOutSection() {
   const { logout } = useAuth();
   return (
     <Section id="sign-out" title={tr('Sign out')} icon={<IcLogOut width={18} height={18} />}>
-      <Row label={tr('Sign out of this device')} help={tr('Other devices stay signed in.')}>
+      <Row status={false} label={tr('Sign out of this device')} help={tr('Other devices stay signed in.')}>
         <button type="button" onClick={logout} className="btn-key btn-key-danger text-red-300">
           {tr('Sign out')}
         </button>
