@@ -117,12 +117,26 @@ try {
     description: await client.$eval('#passkeys p', el => el.innerText),
     action: await client.$eval(button, el => el.innerText),
   });
+  // Keep the credential fields together so AutoFill sees the same password prompt on Add and Remove.
+  const checkConfirmation = async (action, withCode) => {
+    await page.waitForSelector(form);
+    const fields = await page.$eval(form, el => ({
+      focused: document.activeElement === el.elements.namedItem('password'),
+      inputs: [...el.querySelectorAll('input')].map(input => [input.name, input.autocomplete]),
+    }));
+    assert.ok(fields.focused, 'Current password should receive initial focus');
+    assert.deepEqual(fields.inputs, [
+      ['username', 'username'], ['password', 'current-password'],
+      ...(withCode ? [['code', 'one-time-code']] : []),
+      ...(action === 'add' ? [['name', 'off']] : []),
+    ]);
+  };
   const enroll = async (name, code) => {
     await page.click(browserAdd);
-    await page.waitForSelector(form);
-    await page.type(form + ' [name=name]', name);
+    await checkConfirmation('add', !!code);
     await page.type(form + ' [name=password]', password);
     if (code) await page.type(form + ' [name=code]', code);
+    await page.type(form + ' [name=name]', name);
     await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
     await page.waitForFunction(name => document.querySelector('#passkeys').textContent.includes(name), {}, name);
     const { credentials } = await cdp.send('WebAuthn.getCredentials', device);
@@ -176,7 +190,7 @@ try {
   console.log('✓ cancellation preserves the typed username and password fallback works');
 
   await page.click('#passkeys button[aria-label="Remove “Spare key”?"]');
-  await page.waitForSelector(form);
+  await checkConfirmation('remove', false);
   await page.type(form + ' [name=password]', password);
   await click(form + ' button[type=submit]', '/auth/passkeys/remove');
   await page.waitForFunction(() => !document.querySelector('#passkeys').textContent.includes('Spare key'));
@@ -446,12 +460,12 @@ try {
   await page.click('[data-passkey-switch]');
   await page.waitForSelector(button);
   await signInWithRecovery(recoveryCodes[2]);
-  await page.waitForSelector(form);
+  await checkConfirmation('add', true);
   await cdp.send('WebAuthn.clearCredentials', device); // simulate another authenticator
-  await page.$eval(form + ' [name=name]', el => el.select());
-  await page.keyboard.type('Phone key');
   await page.type(form + ' [name=password]', password);
   await page.type(form + ' [name=code]', recoveryCodes[3]);
+  await page.$eval(form + ' [name=name]', el => el.select());
+  await page.keyboard.type('Phone key');
   await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
   await finish(enrolling, await callbackResult(enrolling, 'added'), true);
   assert.equal(approvals, 1, 'no second sign-in approval');
@@ -550,9 +564,8 @@ try {
   const openRemoval = async () => {
     const attempt = await start(removePhone);
     await openSheet(attempt);
-    await page.waitForSelector(form);
+    await checkConfirmation('remove', true);
     assert.match(await page.$eval(form, el => el.innerText), /Remove “Phone key”\?/);
-    assert.equal(await page.$(form + ' [name=name]'), null);
     for (const field of ['password', 'code']) assert.ok(await page.$(form + ' [name=' + field + ']:required'));
     return attempt;
   };

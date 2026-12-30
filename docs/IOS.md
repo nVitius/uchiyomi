@@ -19,9 +19,10 @@ the passkey prompt. You still confirm the account before returning to the reader
 1. Open **Profile → Account → Passkeys** and tap **Add passkey**. Check the server address on the iOS sheet.
 2. If asked, sign in to the same account you use in the reader. If the sheet shows a different account,
    choose **Sign in with another account**. This changes the browser session only.
-3. Name the passkey, confirm your current password and enter a fresh authenticator or recovery code if
-   two-factor authentication is on. A code you just used to sign in cannot be used again.
-4. Tap **Create a passkey** and follow the device prompt. The sheet closes and Account shows **Passkey added**.
+3. Confirm your current password. If two-factor authentication is on, enter a fresh authenticator or
+   recovery code. A code you just used to sign in cannot be used again.
+4. Check or edit the passkey name, tap **Create a passkey** and follow the device prompt.
+   The sheet closes and Account shows **Passkey added**.
    Your new key appears under **Passkeys** with its name, creation date and last use. Cancelling leaves
    the reader signed in. If setup expires, tap **Add passkey** to start again.
 
@@ -157,6 +158,8 @@ Record the IPA checksum, build number and effective signing identity with these 
   a different browser account and a cancelled prompt. Confirm only the intended account gained a key.
 - Tap **Remove** beside one of two test passkeys. Cancel and check both remain. Repeat and confirm the
   removal. Only the selected key should disappear. Verify it can no longer sign in and the other key can.
+- With a password saved for the server, open **Add passkey** and **Remove**. Check that **Current password**
+  gets focus first and that AutoFill offers the saved password on both forms. Repeat with 2FA enabled.
 - Leave Account open and lock the phone for a minute. On unlock, check that a brief connection loss
   recovers automatically. For a longer outage, verify the saved list stays read-only until a successful refresh.
 - Enroll a passkey in Safari. Sign out in both Safari and the app, then sign in through the app with Apple Passwords.
