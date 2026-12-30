@@ -36,7 +36,9 @@ function loopbackCertificate() {
 const tls = loopbackCertificate();
 const pin = createHash('sha256').update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
 let listFailures = 0;
-const proxy = createServer(tls, (req, res) => {
+const held = new Map();
+const proxy = createServer(tls, async (req, res) => {
+  if (req.method === 'GET' && held.has(req.url)) await held.get(req.url);
   // Simulate a network outage on unlock without interfering with session refresh.
   if (req.method === 'GET' && req.url === '/auth/passkeys/mobile' && listFailures > 0) {
     listFailures--;
@@ -159,6 +161,34 @@ try {
   await page.waitForSelector(button);
   assert.equal((await submitPasswordForm(page, one.username, password)).status(), 200);
   await account(one);
+
+  // Hold each initial read separately. Loading Passkeys must not reflow the other Account cards.
+  await page.setViewport({ width: 1920, height: 1080 });
+  const positions = () => page.evaluate(() => {
+    const first = document.getElementById('signed-in');
+    return ['two-factor', 'sessions', 'sign-out'].map(id => {
+      const card = document.getElementById(id);
+      return [card.offsetLeft - first.offsetLeft, card.offsetTop - first.offsetTop];
+    });
+  });
+  const configGate = Promise.withResolvers(), listGate = Promise.withResolvers();
+  held.set('/auth/config', configGate.promise);
+  held.set('/auth/passkeys', listGate.promise);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#sign-out button:enabled');
+  const initial = await positions();
+  const listRequested = page.waitForRequest(origin + '/auth/passkeys');
+  configGate.resolve();
+  await listRequested;
+  assert.equal(await page.$('#passkeys button'), null);
+  assert.deepEqual(await positions(), initial, 'waiting for the passkey list');
+  listGate.resolve();
+  held.clear();
+  await account(one);
+  assert.deepEqual(await positions(), initial, 'showing the passkey card');
+  await page.setViewport({ width: 1280, height: 900 });
+  console.log('✓ desktop Account cards stay in place while passkey eligibility loads');
+
   const primary = await enroll('First key');
   // With only one resident key, Chromium's virtual authenticator accepts a conditional request automatically.
   const autofill = response(verify);

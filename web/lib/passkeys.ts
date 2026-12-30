@@ -4,15 +4,24 @@ import {
 } from '@simplewebauthn/browser';
 import { api, ApiError } from './api';
 import { ssoOnly, type AuthConfig } from './authConfig';
-import { hostedPasskeys } from './mobilePasskey';
+import { hostedOrigin, hostedPasskeys } from './mobilePasskey';
 import { readerBridge } from './native';
+
+function browserPasskeysSupported(): boolean {
+  return !readerBridge() && typeof window !== 'undefined' && window.isSecureContext
+    && window.location.protocol === 'https:' && browserSupportsWebAuthn()
+    && !!navigator.credentials?.get && !!navigator.credentials?.create;
+}
+
+/** Only reserve space while loading configuration if this client could manage passkeys. */
+export function canCheckPasskeys(): boolean {
+  return !!hostedOrigin() || browserPasskeysSupported();
+}
 
 /** A reader uses the server's sign-in page in a separate system browser. */
 export function passkeysAvailable(config: AuthConfig | null | undefined): boolean {
-  return !!config?.passkeyOrigin && !config.desktop && !ssoOnly(config) && !readerBridge()
-    && typeof window !== 'undefined' && window.isSecureContext && window.location.protocol === 'https:'
-    && window.location.origin === config.passkeyOrigin && browserSupportsWebAuthn()
-    && !!navigator.credentials?.get && !!navigator.credentials?.create;
+  return !!config?.passkeyOrigin && !config.desktop && !ssoOnly(config)
+    && browserPasskeysSupported() && window.location.origin === config.passkeyOrigin;
 }
 
 export interface PasskeySummary {
