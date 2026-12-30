@@ -6,7 +6,7 @@ import { refusalBody, requestFailure } from '@/lib/refusals';
 import { useAuth } from '@/lib/auth';
 import { dayText, relativeTime } from '@/lib/format';
 import {
-  createPasskey, passkeyCancelled, passkeyListUnavailable, passkeySettings,
+  canCheckPasskeys, createPasskey, passkeyCancelled, passkeyListUnavailable, passkeySettings,
   type PasskeyAction, type PasskeySettings, type PasskeySummary,
 } from '@/lib/passkeys';
 import { deviceName, shownDeviceName } from '@/lib/device';
@@ -31,15 +31,16 @@ export function ProfileAccount() {
   // SSO-only mode (v0.63.0, #208): no password and no second step to manage here -- the provider has both, and the
   // routes behind them are not there. Reintroduce either and "the profile manages no password and no 2FA in SSO-only
   // mode" in web/test/ssoOnly.test.ts fails.
-  const { data: config, isFetched } = useAuthConfig();
+  const { data: config, isFetched, isPending } = useAuthConfig();
   const { user, desktop, status } = useAuth();
-  const settings = status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid')
-    ? passkeySettings(config, user.id) : null;
+  const canCheck = status === 'authed' && user && (user.kind === 'password' || user.kind === 'hybrid');
+  const settings = canCheck ? passkeySettings(config, user.id) : null;
   return (
     <div className={`${SETTINGS_GRID} [&_form_.field]:max-w-none`}>
       <IdentitySection config={config} ready={isFetched} />
       {/* A member an admin let make profiles, and Uchiyomi Desktop's owner, who has no Members to make them in. */}
       {(user?.perms?.canManageProfiles || (desktop && user?.kind === 'desktop-owner')) && <ProfilesSection />}
+      {canCheck && isPending && canCheckPasskeys() && <PendingPasskeys />}
       {settings && <PasskeysSection key={settings.key} settings={settings} totpEnabled={!!user?.totpEnabled} />}
       {!ssoOnly(config) && <TwoFactorSection />}
       <SessionsSection />
@@ -162,6 +163,11 @@ function IdentitySection({ config, ready }: { config: AuthConfig | undefined; re
 
 /* ================================= Passkeys ================================= */
 
+// Keep the same grid cell through both initial reads. Only the server can confirm eligibility.
+function PendingPasskeys() {
+  return <div className="card skeleton box-content h-24" aria-busy="true" />;
+}
+
 function PasskeyDates({ createdAt, lastUsedAt }: PasskeySummary) {
   return <>{tr('Created {when}', { when: dayText(Date.parse(createdAt), true) })} · {lastUsedAt
     ? tr('last used {when}', { when: relativeTime(lastUsedAt) }) : tr('never used')}</>;
@@ -177,12 +183,13 @@ function PasskeysSection({ settings, totpEnabled }: { settings: PasskeySettings;
   useEffect(() => () => pending.current?.abort(), []);
   const qc = useQueryClient();
   const queryKey = ['passkeys', settings.key];
-  const { data, error, isFetching, refetch } = useQuery({
+  const { data, error, isPending, isFetching, refetch } = useQuery({
     // A focus refresh must not unmount the tapped row before the sheet's callback is checked.
     queryKey, enabled: !busy,
     retry: (failures, error) => failures < 2 && passkeyListUnavailable(error),
     queryFn: ({ signal }) => settings.load(signal),
   });
+  if (isPending) return <PendingPasskeys />;
   // A hybrid profile may be open from home without a credential.
   if (error instanceof ApiError && error.status === 403) return null;
   if (!error && !data) return null;
@@ -294,21 +301,22 @@ export function PasskeyForm({ formId, owner, totpEnabled, action, busy, setBusy,
   return (
     <form method="post" id={formId} onSubmit={submit} className="flex flex-col gap-2 py-3 last:pb-0">
       {user?.username && <input type="hidden" autoComplete="username" name="username" value={user.username} />}
-      {action === 'add' ? (
-        <input name="name" autoFocus={!mobileRequest} defaultValue={mobileRequest ? deviceName() : undefined}
-          required maxLength={64} pattern=".*\S.*" autoComplete="off"
-          aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
-      ) : <div>
+      {action !== 'add' && <div>
         <p className="break-words text-sm text-fog-100">{tr('Remove “{name}”?', { name: action.name })}</p>
         <p className="text-xs text-fog-400"><PasskeyDates {...action} /></p>
       </div>}
-      <input name="password" type="password" autoComplete="current-password" required autoFocus={action !== 'add'}
+      <input name="password" type="password" autoComplete="current-password" required autoFocus
         aria-label={tr('Current password')} placeholder={tr('Current password')} className="field" />
       {totpEnabled && <>
         <input name="code" type="text" autoComplete="one-time-code" autoCorrect="off" autoCapitalize="none" required maxLength={32}
           aria-label={tr('Authentication code')} placeholder={tr('Authentication code')} className="field" />
         <p className="text-xs text-fog-400">{tr('Enter the 6-digit code from your authenticator app, or a recovery code.')}</p>
       </>}
+      {action === 'add' && (
+        <input name="name" defaultValue={mobileRequest ? deviceName() : undefined}
+          required maxLength={64} pattern=".*\S.*" autoComplete="off"
+          aria-label={tr('Passkey name')} placeholder={tr('Passkey name')} className="field" />
+      )}
       <button type="submit" disabled={busy} className={mobileRequest
         ? action === 'add' ? 'btn-accent w-full' : 'btn-ghost w-full text-rose-300'
         : action === 'add' ? 'btn-key self-end' : 'btn-key btn-key-danger self-end'}>

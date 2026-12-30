@@ -22,7 +22,7 @@ export function mobilePasskeyCallback(origin: string, state: string, result: Res
   return url.href;
 }
 
-function hostedOrigin(removing = false): string | null {
+export function hostedOrigin(removing = false): string | null {
   const host = readerBridge();
   if (host?.passkeyEnrollment?.version !== 1 || (removing && host.passkeyManagement?.version !== 1)) return null;
   try {

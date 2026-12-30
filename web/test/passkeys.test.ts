@@ -2,7 +2,7 @@
 // The full enrollment, AutoFill and sign-in flow runs against a virtual authenticator in test/e2e.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { passkeyCancelled, passkeyListUnavailable, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
+import { canCheckPasskeys, passkeyCancelled, passkeyListUnavailable, passkeySettings, passkeysAvailable, requestPasskey } from '../lib/passkeys';
 import { ApiError, setCurrentUser } from '../lib/api';
 import { usesNativeCache } from '../lib/native';
 
@@ -16,6 +16,7 @@ Object.defineProperty(navigator, 'credentials', { configurable: true, value: cre
 
 test('only a capable browser at the configured HTTPS origin sees passkeys', () => {
   const config = { passkeyOrigin };
+  assert.equal(canCheckPasskeys(), true);
   assert.equal(passkeysAvailable(config), true);
   assert.equal(passkeysAvailable({}), false);
   assert.equal(passkeysAvailable({ passkeyOrigin: 'https://reader.example.test' }), false);
@@ -24,12 +25,15 @@ test('only a capable browser at the configured HTTPS origin sees passkeys', () =
   browser.window = { ...page, uchiyomiNative: { platform: 'ios', protocolVersion: 2 } };
   assert.equal(passkeysAvailable(config), false);
   browser.window = { ...page, isSecureContext: false };
+  assert.equal(canCheckPasskeys(), false);
   assert.equal(passkeysAvailable(config), false);
   browser.window = { ...page, location: new URL('http://localhost') };
+  assert.equal(canCheckPasskeys(), false);
   assert.equal(passkeysAvailable({ passkeyOrigin: 'http://localhost' }), false);
   browser.window = page;
   const key = browser.PublicKeyCredential;
   delete browser.PublicKeyCredential;
+  assert.equal(canCheckPasskeys(), false);
   assert.equal(passkeysAvailable(config), false);
   browser.PublicKeyCredential = key;
 });
@@ -61,8 +65,10 @@ test('Account offers removal only with browser access or matching reader and ser
   for (const platform of ['ios', 'android']) {
     const reader = { platform, protocolVersion: 2, serverOrigin: passkeyOrigin };
     browser.window = { ...page, uchiyomiNative: reader };
+    assert.equal(canCheckPasskeys(), false);
     assert.equal(passkeySettings(config, 'owner'), null, 'no inline fallback on an older reader');
     browser.window.uchiyomiNative = { ...reader, passkeyEnrollment: { version: 1 } };
+    assert.equal(canCheckPasskeys(), true);
     assert.equal(usesNativeCache(), platform === 'ios');
     assert.equal(passkeysAvailable(config), false);
     assert.equal(passkeySettings({ passkeyOrigin }, 'owner'), null);

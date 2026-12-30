@@ -3957,7 +3957,7 @@ In **Profile → Account** (`/profile/?tab=Account`; every user has this):
   at the server's configured HTTPS address or in the [iPhone or iPad app](IOS.md#add-a-passkey-while-signed-in).
   The app opens that address in a system sheet and keeps your reader session open. If asked, sign in with
   the same password-enabled account, even if you usually open a profile from home.
-  Give the passkey a name, confirm your password and any second factor, then select **Create a passkey**.
+  Confirm your password and any second factor, give the passkey a name, then select **Create a passkey**.
   Follow the prompt on your device. If you cancel, use a fresh two-factor code on your next attempt.
   You can add more than one passkey. The list shows when you added each key and last used it.
   If the list can't refresh, it stays read-only. Once you're connected, select **Try again** to update it.

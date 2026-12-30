@@ -36,7 +36,9 @@ function loopbackCertificate() {
 const tls = loopbackCertificate();
 const pin = createHash('sha256').update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
 let listFailures = 0;
-const proxy = createServer(tls, (req, res) => {
+const held = new Map();
+const proxy = createServer(tls, async (req, res) => {
+  if (req.method === 'GET' && held.has(req.url)) await held.get(req.url);
   // Simulate a network outage on unlock without interfering with session refresh.
   if (req.method === 'GET' && req.url === '/auth/passkeys/mobile' && listFailures > 0) {
     listFailures--;
@@ -117,12 +119,26 @@ try {
     description: await client.$eval('#passkeys p', el => el.innerText),
     action: await client.$eval(button, el => el.innerText),
   });
+  // Keep the credential fields together so AutoFill sees the same password prompt on Add and Remove.
+  const checkConfirmation = async (action, withCode) => {
+    await page.waitForSelector(form);
+    const fields = await page.$eval(form, el => ({
+      focused: document.activeElement === el.elements.namedItem('password'),
+      inputs: [...el.querySelectorAll('input')].map(input => [input.name, input.autocomplete]),
+    }));
+    assert.ok(fields.focused, 'Current password should receive initial focus');
+    assert.deepEqual(fields.inputs, [
+      ['username', 'username'], ['password', 'current-password'],
+      ...(withCode ? [['code', 'one-time-code']] : []),
+      ...(action === 'add' ? [['name', 'off']] : []),
+    ]);
+  };
   const enroll = async (name, code) => {
     await page.click(browserAdd);
-    await page.waitForSelector(form);
-    await page.type(form + ' [name=name]', name);
+    await checkConfirmation('add', !!code);
     await page.type(form + ' [name=password]', password);
     if (code) await page.type(form + ' [name=code]', code);
+    await page.type(form + ' [name=name]', name);
     await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
     await page.waitForFunction(name => document.querySelector('#passkeys').textContent.includes(name), {}, name);
     const { credentials } = await cdp.send('WebAuthn.getCredentials', device);
@@ -145,6 +161,34 @@ try {
   await page.waitForSelector(button);
   assert.equal((await submitPasswordForm(page, one.username, password)).status(), 200);
   await account(one);
+
+  // Hold each initial read separately. Loading Passkeys must not reflow the other Account cards.
+  await page.setViewport({ width: 1920, height: 1080 });
+  const positions = () => page.evaluate(() => {
+    const first = document.getElementById('signed-in');
+    return ['two-factor', 'sessions', 'sign-out'].map(id => {
+      const card = document.getElementById(id);
+      return [card.offsetLeft - first.offsetLeft, card.offsetTop - first.offsetTop];
+    });
+  });
+  const configGate = Promise.withResolvers(), listGate = Promise.withResolvers();
+  held.set('/auth/config', configGate.promise);
+  held.set('/auth/passkeys', listGate.promise);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#sign-out button:enabled');
+  const initial = await positions();
+  const listRequested = page.waitForRequest(origin + '/auth/passkeys');
+  configGate.resolve();
+  await listRequested;
+  assert.equal(await page.$('#passkeys button'), null);
+  assert.deepEqual(await positions(), initial, 'waiting for the passkey list');
+  listGate.resolve();
+  held.clear();
+  await account(one);
+  assert.deepEqual(await positions(), initial, 'showing the passkey card');
+  await page.setViewport({ width: 1280, height: 900 });
+  console.log('✓ desktop Account cards stay in place while passkey eligibility loads');
+
   const primary = await enroll('First key');
   // With only one resident key, Chromium's virtual authenticator accepts a conditional request automatically.
   const autofill = response(verify);
@@ -176,7 +220,7 @@ try {
   console.log('✓ cancellation preserves the typed username and password fallback works');
 
   await page.click('#passkeys button[aria-label="Remove “Spare key”?"]');
-  await page.waitForSelector(form);
+  await checkConfirmation('remove', false);
   await page.type(form + ' [name=password]', password);
   await click(form + ' button[type=submit]', '/auth/passkeys/remove');
   await page.waitForFunction(() => !document.querySelector('#passkeys').textContent.includes('Spare key'));
@@ -446,12 +490,12 @@ try {
   await page.click('[data-passkey-switch]');
   await page.waitForSelector(button);
   await signInWithRecovery(recoveryCodes[2]);
-  await page.waitForSelector(form);
+  await checkConfirmation('add', true);
   await cdp.send('WebAuthn.clearCredentials', device); // simulate another authenticator
-  await page.$eval(form + ' [name=name]', el => el.select());
-  await page.keyboard.type('Phone key');
   await page.type(form + ' [name=password]', password);
   await page.type(form + ' [name=code]', recoveryCodes[3]);
+  await page.$eval(form + ' [name=name]', el => el.select());
+  await page.keyboard.type('Phone key');
   await click(form + ' button[type=submit]', '/auth/passkeys/register/verify');
   await finish(enrolling, await callbackResult(enrolling, 'added'), true);
   assert.equal(approvals, 1, 'no second sign-in approval');
@@ -550,9 +594,8 @@ try {
   const openRemoval = async () => {
     const attempt = await start(removePhone);
     await openSheet(attempt);
-    await page.waitForSelector(form);
+    await checkConfirmation('remove', true);
     assert.match(await page.$eval(form, el => el.innerText), /Remove “Phone key”\?/);
-    assert.equal(await page.$(form + ' [name=name]'), null);
     for (const field of ['password', 'code']) assert.ok(await page.$(form + ' [name=' + field + ']:required'));
     return attempt;
   };
